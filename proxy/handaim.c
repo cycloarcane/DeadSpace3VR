@@ -1,0 +1,234 @@
+/* ---- hand aiming (DS2PCVR-style: drive the game's own aim state from the right controller) ----
+ * Static analysis
+ *   FUN_00549EA0  look-stick reader, __thiscall(this = owner+0x78, float dt, float *yawDeg, float *pitchDeg), ret 0xC.
+ *                 Callers: FUN_00552030 (ground aim mode) and FUN_00679820 (second aim mode); both then add the
+ *                 deltas (degrees) to the aim angle struct B = [[owner+0x60]+0x890]+0xC0 (B[0] pitch rad, B[1] yaw),
+ *                 clamp pitch to the CMD_SetDSGroundAim{Min,Max}AbsolutePitch settings (-75..60 deg) and turn the
+ *                 body / camera from it.
+ *   Angle convention: FUN_00A5FEE0 builds forward = (0, -sin p, cos p) -> positive pitch looks DOWN.
+ * v1: while aiming, the pitch delta is replaced by (hand pitch - current aim pitch); yaw stays on the stick. */
+#define LOOK_FN 0x00549EA0
+static const unsigned char look_pristine[6] = { 0x53, 0x8b, 0xdc, 0x83, 0xec, 0x08 };
+typedef void (__thiscall *LookFn)(void *, float, float *, float *);
+static LookFn look_orig;
+static int look_status, look_calls, look_driven, look_skip;
+static float look_last_b0, look_last_target;
+static int pitch_votes;                          /* runtime cross-check of the sign: B0 vs game camera forward.y */
+
+static float atan2f_(float y, float x) { float r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
+
+/* elevation (rad, + = up) of the right-hand aim ray: controller -z tilted by aim_pitch toward its +y */
+static int hand_elevation(float *elev, float *world) {
+    /* kinesis / stasis held: the aim follows the left hand (stasis_aim 1) */
+    int lh = stasis_aim && left_ability && left_valid;
+    if (!lh && !right_valid) return 0;
+    float (*m)[4] = lh ? left_pose.mDeviceToAbsoluteTracking.m : right_pose.mDeviceToAbsoluteTracking.m;
+    float ca = fcos_(aim_pitch), sa = fsin_(aim_pitch), d[3];
+    for (int i = 0; i < 3; i++) d[i] = ca * -m[i][2] + sa * m[i][1];
+    float h = sqrtf_(d[0] * d[0] + d[2] * d[2]);
+    *elev = atan2f_(d[1], h);
+    /* same chain as the head (vr_to_game + apply_head): recentre yaw Q, OpenVR -> camera axes C, then the view base */
+    float c = ref_yaw_c, sn = ref_yaw_s;
+    float t[3] = { -c * d[0] + sn * d[2], d[1], -sn * d[0] - c * d[2] };
+    float g[3] = { -t[0], t[1], -t[2] };
+    for (int j = 0; j < 3; j++) world[j] = g[0] * base_world[j] + g[1] * base_world[4 + j] + g[2] * base_world[8 + j];
+    return 1;
+}
+
+static void __fastcall look_hook(void *self, void *edx_unused, float dt, float *yaw_deg, float *pitch_deg) {
+    look_orig(self, dt, yaw_deg, pitch_deg);
+    look_calls++;
+    rig_place(rig_skel);
+    if (hand_aim < 1 || !fp_mode || vr_state != 1 || frame - eye_frame > 2) { look_skip = 1; return; }
+    DWORD owner = (DWORD)self - 0x78;
+    if (!readable(owner + 0x60, 4)) { look_skip = 2; return; }
+    DWORD pl = *(DWORD *)(owner + 0x60);
+    if (!pl || pl != local_player || !readable(pl + 0x890, 4)) { look_skip = 3; return; }
+    DWORD obj = *(DWORD *)(pl + 0x890);
+    if (!obj || !readable(obj + 0xc0, 0xa0)) { look_skip = 4; return; }
+    float *B = (float *)(obj + 0xc0);
+    float e, W[3]; if (!hand_elevation(&e, W)) { look_skip = 5; return; }
+    /* sign cross-check: in aim mode the game camera follows B; down-positive means B0 and forward.y disagree */
+    if ((B[0] > 0.15f || B[0] < -0.15f) && (game_fwd_y > 0.15f || game_fwd_y < -0.15f)) {
+        int v = (B[0] > 0) == (game_fwd_y > 0) ? 1 : -1;
+        if (pitch_votes > -500 && pitch_votes < 500) pitch_votes += v;
+    }
+    float dir = pitch_votes > 60 ? -1.0f : 1.0f;      /* static analysis says +1 (down-positive); evidence can flip it */
+    float target = -e * dir;
+    float d = (target - B[0]) / 0.0174533f;
+    if (d > 45) d = 45; else if (d < -45) d = -45;    /* rate limit: 45 deg per call */
+    *pitch_deg = d;
+    look_last_b0 = B[0]; look_last_target = target; look_driven++; look_skip = 0;
+}
+
+static void install_look_hook(void) {
+    unsigned char *t = (unsigned char *)LOOK_FN; DWORD old;
+    for (int i = 0; i < 6; i++) if (t[i] != look_pristine[i]) { look_status = -1; return; }
+    unsigned char *tr = VirtualAlloc(0, 4096, 0x3000, 0x40);
+    if (!tr) { look_status = -2; return; }
+    for (int i = 0; i < 6; i++) tr[i] = t[i];
+    tr[6] = 0xe9; *(DWORD *)(tr + 7) = (DWORD)(t + 6) - (DWORD)(tr + 11);
+    look_orig = (LookFn)tr;
+    VirtualProtect(t, 6, 0x40, &old);
+    t[0] = 0xe9; *(DWORD *)(t + 1) = (DWORD)look_hook - (DWORD)(t + 5); t[5] = 0x90;
+    VirtualProtect(t, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), t, 6);
+    look_status = 1;
+}
+
+/* ---- hand yaw at the weapon's own call site (DS2PCVR-style matrix swap) ----
+ * FUN_006D71A0 (fastcall, ecx = held weapon; callers FUN_005D19B0, FUN_006D89D0) is the weapon's per-frame transform
+ * update: it copies the owner's aim struct B ([player+0x890]+0xC0) and blends the gun matrix toward it. For the duration of
+ * that one call B gets the hand's body-relative yaw; the original B is restored afterwards, so the body/camera never see it
+ * (feeding yaw through the look input instead made the body spin). */
+#define WPN_FN 0x006D71A0
+typedef void (__fastcall *WpnFn)(void *);
+static WpnFn wpn_orig;
+
+/* hand_aim=3: the gun is placed at the controller. Its world matrix (4x4 rows, position row 3; current one at weapon+0xD0)
+ * is set through weapon->vf[0x30] (what FUN_006D71A0 itself calls last). The gun-vs-controller offset is captured on the
+ * first frame (and again after a recenter): hold the controller the way the gun is pointing when switching on. */
+static int gun_shown_frame = -100;
+static float gun_O[3][3], gun_poff[3];
+/* only the local player's gun: same owner lookup FUN_006D71A0 does (component at weapon+0x318, query 0x383225A1) */
+static int gun_is_mine(void *w) {
+    if (!readable((DWORD)w, 0x320)) return 0;
+    DWORD comp = ((DWORD *)w)[0xc6];
+    if (!comp || !readable(comp - 0x10, 4)) return 0;
+    int *c = (int *)(comp - 0x10); DWORD owner = 0;
+    if (!readable(*(DWORD *)c, 4) || !readable(*(DWORD *)c + 0x10, 4)) return 0;
+    char ok = ((char (__thiscall *)(void *, DWORD, DWORD *))(*(DWORD *)(*(DWORD *)c + 0x10)))(c, 0x383225a1, &owner);
+    return ok && owner && owner == local_player;
+}
+static void hand_world(float N[3][3], float P[3]) {
+    Pose h; vr_to_game(right_pose.mDeviceToAbsoluteTracking.m, &h);
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { N[i][j] = 0; for (int k = 0; k < 3; k++) N[i][j] += h.r[i][k] * base_world[4 * k + j]; }
+    for (int j = 0; j < 3; j++) { P[j] = base_world[12 + j]; for (int k = 0; k < 3; k++) P[j] += h.t[k] * base_world[4 * k + j]; }
+}
+static void *gun_fix_w; static int gun_fix_frame = -100, gun_left_frames;
+/* render_hook: the gun was aimed with the left hand for this update -> back into the right hand for drawing */
+static void gun_fix_for_render(void) {
+    if (gun_fix_frame != frame || !gun_fix_w || !readable((DWORD)gun_fix_w, 0x320) || !readable(*(DWORD *)gun_fix_w + 0x30, 4)) return;
+    __attribute__((aligned(16))) float M[16];
+    for (int i = 0; i < 16; i++) M[i] = gunM_last[i];
+    (*(void (__thiscall **)(void *, float *))(*(DWORD *)gun_fix_w + 0x30))(gun_fix_w, M);
+    gun_fix_frame = -100;
+}
+/* the gun/hand calibration is saved to vr_calib.bin and reused next launch, so the gun points down the hand ray
+ * from the first frame (recentre still recalibrates and overwrites it) */
+typedef struct { DWORD magic; float gun_O[3][3], gun_poff[3], armK1[3][3], armO[3], armKL[3][3], armOL[3]; } CalibFile;
+static int calib_loaded;
+static void calib_save(void) {
+    CalibFile c; c.magic = 0x32424c43;
+    for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) { c.gun_O[i][j] = gun_O[i][j]; c.armK1[i][j] = armK[1][i][j]; } c.gun_poff[i] = gun_poff[i]; c.armO[i] = armO[i]; c.armOL[i] = armOL[i]; for (int j = 0; j < 3; j++) c.armKL[i][j] = armKL[i][j]; }
+    char p[300]; path(p, "vr_calib.bin");
+    HANDLE f = CreateFileA(p, 0x40000000, 0, 0, 2, 0x80, 0);
+    if (f == (HANDLE)-1) return;
+    DWORD wr; WriteFile(f, &c, sizeof c, &wr, 0); CloseHandle(f);
+}
+static int calib_load(void) {
+    CalibFile c; DWORD got = 0; char p[300]; path(p, "vr_calib.bin");
+    HANDLE f = CreateFileA(p, 0x80000000, 1, 0, 3, 0x80, 0);
+    if (f == (HANDLE)-1) return 0;
+    ReadFile(f, &c, sizeof c, &got, 0); CloseHandle(f);
+    if (got != sizeof c || c.magic != 0x32424c43) return 0;
+    for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) { gun_O[i][j] = c.gun_O[i][j]; armK[1][i][j] = c.armK1[i][j]; } gun_poff[i] = c.gun_poff[i]; armO[i] = c.armO[i]; armOL[i] = c.armOL[i]; for (int j = 0; j < 3; j++) armKL[i][j] = c.armKL[i][j]; }
+    armL_have = 1;
+    /* left wrist: mirror of the right (only used when arm_left_abs is off) */
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) armK[0][i][j] = armK[1][i][j] * ((i == 0) != (j == 0) ? -1 : 1);
+    return 1;
+}
+static void free_gun(void *w) {
+    if (!readable((DWORD)w, 0x320) || !readable(*(DWORD *)w + 0x30, 4)) return;
+    if (!gun_is_mine(w)) { gun_skip_owner++; return; }
+    float *G = (float *)((DWORD)w + 0xd0), N[3][3], P[3];
+    hand_world(N, P);
+    if (!calib_loaded) {
+        calib_loaded = 1;
+        if (calib_load()) { gun_have_calib = 1; arm_calibrated = 1; gun_calib_need = 0; calib_from_file = 1; }
+    }
+    if (vr_recenter) gun_calib_need = 1;
+    /* calibrate once the weapon has been raised for ~0.5 s (the animated gun then points down the hand ray);
+       the very first time immediately so the gun has a matrix at all */
+    if (gun_calib_need && (!gun_have_calib || (aim_held_frames > 30 && !left_ability))) {
+        gun_have_calib = 1;
+        arms_calibrate(G);
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { gun_O[i][j] = 0; for (int k = 0; k < 3; k++) gun_O[i][j] += G[4 * i + k] * N[j][k]; }
+        for (int k = 0; k < 3; k++) { gun_poff[k] = 0; for (int j = 0; j < 3; j++) gun_poff[k] += (G[12 + j] - P[j]) * N[k][j]; }
+        gun_calib_need = 0;
+        calib_save(); calib_from_file = 0;
+    }
+    __attribute__((aligned(16))) float M[16];   /* the engine uses movaps/mulps on it */
+    for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) { M[4 * i + j] = 0; for (int k = 0; k < 3; k++) M[4 * i + j] += gun_O[i][k] * N[k][j]; } M[4 * i + 3] = 0; }
+    /* gun origin at the controller (calibrated offset only if gun_pos_calib=1); gun_up/gun_fwd nudge it along the hand */
+    for (int j = 0; j < 3; j++) {
+        M[12 + j] = P[j] + gun_up * N[1][j] + gun_fwd * N[2][j] + (j == 1 ? arm_hand_up : 0);
+        if (gun_pos_calib) for (int k = 0; k < 3; k++) M[12 + j] += gun_poff[k] * N[k][j];
+    }
+    M[15] = 1;
+    void (__thiscall *set)(void *, float *) = *(void (__thiscall **)(void *, float *))(*(DWORD *)w + 0x30);
+    for (int i = 0; i < 16; i++) gunM_last[i] = M[i]; gunM_frame = frame;
+    if (stasis_aim && left_ability && left_valid) {
+        /* kinesis / stasis aim along the gun's laser: during the game update the gun matrix is the left hand's;
+           render_hook puts the gun back in the right hand before drawing (gun_fix_*) */
+        float NL[3][3], PL[3];
+        ctl_world(&left_pose, NL, PL);
+        __attribute__((aligned(16))) float ML[16];
+        for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) { ML[4 * i + j] = 0; for (int k = 0; k < 3; k++) ML[4 * i + j] += gun_O[i][k] * NL[k][j]; } ML[4 * i + 3] = 0; }
+        for (int j = 0; j < 3; j++) ML[12 + j] = PL[j] + gun_up * NL[1][j] + gun_fwd * NL[2][j];
+        ML[15] = 1;
+        set(w, ML);
+        gun_fix_w = w; gun_fix_frame = frame; gun_left_frames++;
+        return;
+    }
+    set(w, M);
+    gun_free_frames++;
+}
+
+static void __fastcall wpn_hook(void *w) {
+    wpn_calls++;
+    DWORD pl = local_player, obj;
+    float *B = 0, saved[40], e, W[3];
+    int why = 0;
+    if (hand_aim < 2) why = 1;
+    else if (!fp_mode || vr_state != 1 || frame - eye_frame > 2) why = 2;
+    else if (!pl || !readable(pl + 0x890, 4)) why = 3;
+    else if (!(obj = *(DWORD *)(pl + 0x890)) || !readable(obj + 0xc0, 0xa0)) why = 4;
+    else if (!readable(pl + 0xd0, 0x30)) why = 5;
+    else if (!hand_elevation(&e, W)) why = 6;
+    else {
+        float *r0 = (float *)(pl + 0xd0), *r2 = (float *)(pl + 0xf0);
+        float x = W[0] * r0[0] + W[2] * r0[2], z = W[0] * r2[0] + W[2] * r2[2];
+        wpn_xz[0] = x; wpn_xz[1] = z;
+        if (x * x + z * z <= 0.01f) why = 7;
+        else {
+            B = (float *)(obj + 0xc0);
+            for (int i = 0; i < 40; i++) saved[i] = B[i];
+            float ty = atan2f_(x, z);
+            look_last_yaw_t = ty;
+            ((void (__thiscall *)(float *, float, float, float, int))0x00721BD0)(B, 0, ty - B[1], 0, 0);   /* rebuilds B's matrix */
+            wpn_swapped++;
+        }
+    }
+    wpn_why = why;
+    wpn_orig(w);
+    if (B) for (int i = 0; i < 40; i++) B[i] = saved[i];
+    /* the gun inherits Isaac's hide (hide_body): show it again (FUN_00AE00C0 = entity base show), every ~0.5 s */
+    if (body_hidden_mode && frame - gun_shown_frame > 30 && gun_is_mine(w)) { ((void (__thiscall *)(void *))0x00AE00C0)(w); gun_shown_frame = frame; gun_shows++; }
+    if (hand_aim >= 3 && why == 0) free_gun(w);
+}
+
+static void install_wpn_hook(void) {
+    unsigned char *t = (unsigned char *)WPN_FN; DWORD old;
+    for (int i = 0; i < 6; i++) if (t[i] != look_pristine[i]) { wpn_status = -1; return; }
+    unsigned char *tr = VirtualAlloc(0, 4096, 0x3000, 0x40);
+    if (!tr) { wpn_status = -2; return; }
+    for (int i = 0; i < 6; i++) tr[i] = t[i];
+    tr[6] = 0xe9; *(DWORD *)(tr + 7) = (DWORD)(t + 6) - (DWORD)(tr + 11);
+    wpn_orig = (WpnFn)tr;
+    VirtualProtect(t, 6, 0x40, &old);
+    t[0] = 0xe9; *(DWORD *)(t + 1) = (DWORD)wpn_hook - (DWORD)(t + 5); t[5] = 0x90;
+    VirtualProtect(t, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), t, 6);
+    wpn_status = 1;
+}

@@ -1,0 +1,15 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetModuleFileNameA@12
+CreateFileA@28
+ReadFile@20
+WriteFile@20
+SetFilePointer@16
+GetFileSize@8
+CloseHandle@4
+CreateDirectoryA@8
+CopyFileA@12
+GetFileAttributesA@4
+ExitProcess@4
+VirtualAlloc@16
+GetEnvironmentVariableA@12

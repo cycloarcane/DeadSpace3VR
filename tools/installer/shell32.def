@@ -1,0 +1,4 @@
+LIBRARY shell32.dll
+EXPORTS
+SHBrowseForFolderA@4
+SHGetPathFromIDListA@8
