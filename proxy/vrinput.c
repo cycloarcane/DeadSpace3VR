@@ -188,9 +188,7 @@ pulses:
     return 1;
 }
 
-static int autoload_on = -1, autoload_presses; static DWORD autoload_t0, autoload_ok_t;
 static DWORD WINAPI h_XInputGetState(DWORD user, XState *st) {
-    if (autoload_on < 0) { autoload_on = exists("autoload.on"); autoload_t0 = autoload_ok_t = GetTickCount(); }
     DWORD r = o_XInputGetState(user, st);
     xin_polls++;
     if (user != 0 || !st) return r;
@@ -204,17 +202,6 @@ static DWORD WINAPI h_XInputGetState(DWORD user, XState *st) {
         if (v.bRT > st->g.bRT) st->g.bRT = v.bRT;
         st->g.sLX = bigger(st->g.sLX, v.sLX); st->g.sLY = bigger(st->g.sLY, v.sLY);
         st->g.sRX = bigger(st->g.sRX, v.sRX); st->g.sRY = bigger(st->g.sRY, v.sRY);
-    }
-    /* autoload.on (testing): press A through the intro / title / main menu ("Continue from last save") until a player
-     * exists, so a relaunch goes straight back into the level. Gives up after 3 minutes. */
-    /* the 3D title room already has a player, so also keep going while menu holograms are on screen; stop once a player
-     * has been there for 5 s with no menu */
-    if (autoload_on > 0) {
-        DWORD now = GetTickCount();
-        if (look_calls > 0 && local_player) { autoload_on = 0; }      /* in control of Isaac: done for good */
-        else if (!local_player || menu_open) autoload_ok_t = now;
-        if (now - autoload_t0 > 180000 || now - autoload_ok_t > 5000) autoload_on = 0;
-        else if (autoload_on && now - autoload_t0 > 8000 && (now - autoload_t0) % 1500 < 120) { st->g.wButtons |= 0x1000; autoload_presses++; }
     }
     st->dwPacketNumber = ++xin_packet;
     return 0;
