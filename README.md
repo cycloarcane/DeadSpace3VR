@@ -21,6 +21,9 @@ your arm. Works with SteamVR on Windows, and on Linux through Proton with SteamV
 - **Health and stasis on your left forearm**, styled after the RIG spine.
 - **Gestures from DS2PCVR:** left grip by your temple opens the RIG, on your right chest uses a med pack, at
   the centre of your chest recharges stasis.
+- **Isaac turns with you:** he faces wherever you look, so forward on the stick is always your forward and
+  popups appear in front of you. No recentering needed.
+- **Inventory and database in front of you,** navigable with the sticks and grips (see Controls).
 - **Menus, loading screens and cutscenes** on a floating screen; in-game messages scaled to stay readable.
 - **Live tuning:** `vr.ini` is re-read every second, so changes apply without restarting.
 
@@ -98,6 +101,9 @@ If DS3VR made Dead Space 3 scarier for you and you'd like to say thanks, you can
 | Right stick | Turn. Click: stomp. Hold click: locator. Hold click + tilt: weapon select |
 | Both stick clicks | Tap: pause. Hold 1 s: recenter |
 
+While the inventory or database is open: either stick moves between items, left / right grip switch tabs,
+A selects, B or a tap of Y closes it.
+
 **Gun calibration:** the first time, and after every recenter, raise the weapon and point the controller straight
 ahead for half a second. It's saved to `vr_calib.bin` and reused after that.
 
@@ -113,6 +119,8 @@ Everything lives in `vr.ini` next to the game, with a comment on each line. The 
 | `flat_size`, `ui_size` | Size of the floating screen and of in-game messages |
 | `hud_size` | Size of the forearm gauges |
 | `stasis_aim` | 1 = aim kinesis and stasis with the left hand (experimental) |
+| `body_follow` | 0 = Isaac only turns with the right stick (then hold both stick clicks to recenter) |
+| `menu_yaw`, `menu_face`, `menu_dist`, `menu_pitch` | Where the inventory hologram sits: around you, facing, distance, tilt |
 
 ## Known issues
 

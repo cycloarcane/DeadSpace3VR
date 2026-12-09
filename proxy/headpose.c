@@ -25,6 +25,7 @@ static Pose head_pose = { { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0, 0, 0 }
 
 static float fsin_(float x) { float r; __asm__("fsin" : "=t"(r) : "0"(x)); return r; }
 static float fcos_(float x) { float r; __asm__("fcos" : "=t"(r) : "0"(x)); return r; }
+static float atan2f_(float y, float x) { float r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
 
 /* rotation from yaw (about up = row 1), pitch (about right = row 0), roll (about forward = row 2), radians */
 static void pose_from_ypr(Pose *p, float yaw, float pitch, float roll) {
@@ -59,6 +60,9 @@ static DWORD local_player; static float game_fwd_y;
 static float sqrtf_(float x);
 static float rig_dx, rig_dy, rig_dz, rig_roll; static int rig_mode = 2, rig_dump_req, rig_kept, rig_fa_model = 1; static DWORD rig_keep_h[64]; static int rig_keep_n = -1; static float rig_keep_r = 0.2f, rig_keep_tmax = 1.05f; static int arm_left_gun = 1, arm_left_on_gun; static int rig_err0, rig_err1, rig_dbg[7][3]; static int rig_mesh = 1, rig_mesh_n, rig_rel = -1, rig_ps_h = 993, rig_ps_s = 992; static int rig_status, rig_calls, rig_wrist = 1, rig_moved, rig_placed_n; static float rig_scale = 0.3f, rig_along = 0.15f, rig_out = 0.045f; static DWORD hp_obj; static int hp_found, hud_status, hud_drawn, hud_px, hud_py; static float arm_hand_up; static float hud_flipx = -1, hud_size = 1.0f; static int wrist_hud = 1; static float flat_size = 0.42f, arm_left_roll = 0, arm_left_yaw = 0, arm_left_pitch = 0; static int arm_left_abs = 1, arm_extent = 1, arm_fingers; static int left_ability, aim_held_frames, stasis_aim = 1, gun_have_calib; static int hps_on, arm_ik = 1, arm_calibrated, arm_ik_frames, arm_ik_why; static float arm_wrist_back = 0.07f, arm_pole[3] = { 0.5f, -1.0f, -0.3f }; static int gun_shows, arm_status, arm_kept, arm_dropped; static int left_frame = -10, left_presents, pair_bad, render_seq;   /* stereo pairing check (stereo.c / vrsubmit.c) */
 static int last_draws = 1 << 30, mono_draws, draws_min = 1 << 30, draws_max;   /* draw calls in the last scene render */
+static int menu_mode = 1, menu_open; static int menu_fix = 1, menu_block, menu_session = -100, menu_have_A, menu_mods, menu_pmode, menu_Pok[2] = { -100, -100 }; static float menu_P[2][16], menu_Pi[2][16], menu_A, menu_dist_max = 4.0f, menu_yaw = -80, menu_pitch, menu_face = 50, menu_dist = 1.5f, menu_hv[2], menu_hsign = -1;   /* RIG inventory / codex on screen (menu_ps / menu_last in ds3trace.c) */
+static int body_follow = 1, bf_frame = -10, bf_kvotes, bf_svotes, bf_fixed; static float body_follow_rate = 0.15f, bf_g, bf_pending, bf_cy_prev = 1000, bf_inj;   /* body follows head yaw */
+static void body_follow_pre(const float *gw); static void body_follow_post(void);
 static int head_move, hm_frame = -10; static float hm_cf[2], hm_cl[2], hm_vf[2], hm_vl[2];   /* head-relative movement bases (x,z) */
 static int look_status, look_calls, look_driven, look_skip, pitch_votes, wpn_status, wpn_calls, wpn_swapped, wpn_why, gun_calib_need = 1, gun_free_frames, gun_skip_owner; static float wpn_xz[2], gun_up, gun_fwd; static int gun_pos_calib, calib_from_file; static float look_last_b0, look_last_target, look_last_yaw_t;   /* handaim.c */
 static DWORD camview_self, camview_idx;   /* CameraView object and camera index from the last main-camera update */
@@ -145,6 +149,7 @@ void __cdecl head_post(DWORD self, DWORD idx) {
         return;
     }
     if (vr_flat) return;
+    body_follow_pre((float *)cam + 16);
     if (!vr_update_pose()) return;
     for (int i = 0; i < 16; i++) base_world[i] = ((float *)cam)[16 + i];
     float gw[16]; for (int i = 0; i < 16; i++) gw[i] = base_world[i];
@@ -158,7 +163,7 @@ void __cdecl head_post(DWORD self, DWORD idx) {
             if (l < 0.2f) { ok = 0; break; }
             out[i][0] = x / l; out[i][1] = z / l;
         }
-        if (ok) hm_frame = frame;
+        if (ok) { hm_frame = frame; body_follow_post(); }
     }
     eye_frame = frame;
     cur_eye = stereo_mode ? 0 : (frame & 1);      /* stereo: the render wrapper moves to eye 1 for the second pass */
@@ -247,6 +252,16 @@ static void read_ini(void) {
     if (ini_get(buf, "hand_aim", &v)) { if ((int)v >= 3 && hand_aim < 3) gun_calib_need = 1; hand_aim = (int)v; }
     if (ini_get(buf, "ipd_scale", &v)) ipd_scale = v;
     if (ini_get(buf, "head_move", &v)) head_move = (int)v;
+    if (ini_get(buf, "body_follow", &v)) body_follow = (int)v;
+    if (ini_get(buf, "menu_mode", &v)) menu_mode = (int)v;
+    if (ini_get(buf, "menu_ps", &v)) menu_ps = (int)v;
+    if (ini_get(buf, "menu_fix", &v)) menu_fix = (int)v;
+    if (ini_get(buf, "menu_yaw", &v)) menu_yaw = v;
+    if (ini_get(buf, "menu_pitch", &v)) menu_pitch = v;
+    if (ini_get(buf, "menu_face", &v)) menu_face = v;
+    if (ini_get(buf, "menu_dist", &v)) menu_dist = v;
+    if (ini_get(buf, "menu_hsign", &v)) menu_hsign = v;
+    if (ini_get(buf, "body_follow_rate", &v)) body_follow_rate = v;
     if (ini_get(buf, "near_clip", &v)) near_clip = v;
     if (ini_get(buf, "gun_up", &v)) gun_up = v;
     if (ini_get(buf, "hpscan", &v)) hps_on = (int)v;

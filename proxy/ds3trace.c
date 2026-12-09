@@ -65,6 +65,7 @@ static void patch(void **vt, int slot, void *fn, void **orig) {
 
 /* ---- device hooks ---- */
 static int capturing, frame, nfile, nvs, nps, hist[256];
+static int menu_ps = 991, menu_last = -100;   /* last frame the RIG menu hologram shader was drawn */
 static void *cur_vs, *cur_ps;
 
 static HRESULT (WINAPI *o_Present)(void *, void *, void *, void *, void *);
@@ -105,8 +106,9 @@ static HRESULT WINAPI h_CreatePS(void *d, const DWORD *code, void **sh) {
     if (r >= 0 && sh && *sh) { int id = 100000 + nps++; remember(*sh, id); save_shader("ps", id - 100000, code); }
     return r;
 }
-static HRESULT WINAPI h_SetVS(void *d, void *s) { cur_vs = s; if (capturing) P("SetVS vs%d\r\n", shader_id(s)); return o_SetVS(d, s); }
-static HRESULT WINAPI h_SetPS(void *d, void *s) { cur_ps = s; if (capturing) P("SetPS ps%d\r\n", shader_id(s) - 100000); return o_SetPS(d, s); }
+static void menu_on_vs(int); static void menu_on_ps(int); static int menu_fix_const(UINT, const float *, UINT, float *);
+static HRESULT WINAPI h_SetVS(void *d, void *s) { cur_vs = s; menu_on_vs(shader_id(s)); if (capturing) P("SetVS vs%d\r\n", shader_id(s)); return o_SetVS(d, s); }
+static HRESULT WINAPI h_SetPS(void *d, void *s) { cur_ps = s; menu_on_ps(shader_id(s) - 100000); if (capturing) P("SetPS ps%d\r\n", shader_id(s) - 100000); return o_SetPS(d, s); }
 
 static void dump_regs(const char *tag, UINT start, const float *v, UINT n) {
     P("%s c%u n%u", tag, start, n);
@@ -124,6 +126,7 @@ static float vs_c4[16], vs_c8[16];   /* shadow of VS c4..c7 (object world matrix
 static HRESULT WINAPI h_SetVSConstF(void *d, UINT start, const float *v, UINT n) {
     if (start < 256) hist[start]++;
     if (capturing) dump_regs("VSC", start, v, n);
+    { static float mf[64]; if (menu_fix_const(start, v, n, mf)) { v = mf; if (capturing) { P("MENU-MOD vs%d eye %d ", shader_id(cur_vs), stereo_pass_now()); dump_regs("VSC'", start, v, n); } } }
     for (UINT r = 0; r < n; r++) { UINT c = start + r; if (c >= 4 && c < 8) for (int j = 0; j < 4; j++) vs_c4[(c - 4) * 4 + j] = v[r * 4 + j]; else if (c >= 8 && c < 12) for (int j = 0; j < 4; j++) vs_c8[(c - 8) * 4 + j] = v[r * 4 + j]; }
     if (start == 0 && n >= 4 && ui_size > 0 && ui_size < 1 && stereo_pass_now() >= 0 && shader_id(cur_vs) != ui_skip_vs &&
         v[0] > 0 && v[1] == 0 && v[3] == 0 && v[4] == 0 && v[5] < 0 && v[7] == 0 && v[8] == 0 && v[9] == 0 && v[11] == 0 && v[15] == 1) {
@@ -154,6 +157,7 @@ static HRESULT WINAPI h_DIP(void *d, int type, int base, UINT minv, UINT nv, UIN
         int ps = shader_id(cur_ps) - 100000;
         if (ps >= dbg_skip_lo && ps <= dbg_skip_hi && (!dbg_skip_verts || (UINT)dbg_skip_verts == nv)) { dbg_skipped++; return 0; }
     }
+    if (shader_id(cur_ps) - 100000 == menu_ps) menu_last = frame;
     if (nv == 42 || nv == 24) {
         float keep[32]; for (int i = 0; i < 16; i++) { keep[i] = vs_c4[i]; keep[16 + i] = vs_c8[i]; }
         if (rig_draw_fix(d, shader_id(cur_ps) - 100000, nv)) {
@@ -356,6 +360,7 @@ static void cam_present(void) {
 #include "wristhud.c"
 #include "stereo.c"
 #include "handaim.c"
+#include "menu3d.c"
 static int stereo_pass_now(void) { return stereo_pass; }
 static float vr_aspect_now(void) { return vr_aspect; }
 

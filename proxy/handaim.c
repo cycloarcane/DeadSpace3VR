@@ -15,7 +15,6 @@ static int look_status, look_calls, look_driven, look_skip;
 static float look_last_b0, look_last_target;
 static int pitch_votes;                          /* runtime cross-check of the sign: B0 vs game camera forward.y */
 
-static float atan2f_(float y, float x) { float r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
 
 /* elevation (rad, + = up) of the right-hand aim ray: controller -z tilted by aim_pitch toward its +y */
 static int hand_elevation(float *elev, float *world) {
@@ -39,6 +38,13 @@ static void __fastcall look_hook(void *self, void *edx_unused, float dt, float *
     look_orig(self, dt, yaw_deg, pitch_deg);
     look_calls++;
     rig_place(rig_skel);
+    /* body follows head: turn the game camera toward where the head looks (body_follow_pre keeps the view still) */
+    bf_inj = 0;
+    if (body_follow && !menu_open && fp_mode && vr_state == 1 && frame - bf_frame <= 2 && yaw_deg) {
+        float d = bf_g * body_follow_rate;
+        if (d > 0.1f) d = 0.1f; else if (d < -0.1f) d = -0.1f;      /* at most ~6 deg per update */
+        if (d > 0.0005f || d < -0.0005f) { bf_inj = d; *yaw_deg += (bf_svotes < -20 ? -1.0f : 1.0f) * d / 0.0174533f; bf_pending += d; }
+    }
     if (hand_aim < 1 || !fp_mode || vr_state != 1 || frame - eye_frame > 2) { look_skip = 1; return; }
     DWORD owner = (DWORD)self - 0x78;
     if (!readable(owner + 0x60, 4)) { look_skip = 2; return; }
@@ -231,4 +237,45 @@ static void install_wpn_hook(void) {
     VirtualProtect(t, 6, old, &old);
     FlushInstructionCache(GetCurrentProcess(), t, 6);
     wpn_status = 1;
+}
+
+/* ---- body follows head ----
+ * The game camera (and Isaac) turn toward the head's yaw through the look input (look_hook). Whatever part of a camera
+ * turn we asked for is taken back out of the head pose by rotating the recentre reference by the same angle, so the
+ * world stays still in the headset; stick turns are not compensated and turn the view as before. All game-space yaws
+ * use atan2(x, z) of horizontal forward vectors. */
+static float wrapf(float a) { while (a > 3.14159265f) a -= 6.2831853f; while (a < -3.14159265f) a += 6.2831853f; return a; }
+static void body_follow_pre(const float *gw) {
+    float x = gw[8], z = gw[10];
+    if (x * x + z * z < 0.04f) { bf_cy_prev = 1000; return; }
+    float cy = atan2f_(x, z);
+    if (bf_cy_prev > 100) { bf_cy_prev = cy; bf_pending = 0; return; }
+    float dc = wrapf(cy - bf_cy_prev); bf_cy_prev = cy;
+    if (!body_follow) { bf_pending = 0; return; }
+    /* sign check of the look input: the camera should move toward the pending request */
+    if ((bf_pending > 0.01f || bf_pending < -0.01f) && (dc > 0.002f || dc < -0.002f) && bf_svotes > -200 && bf_svotes < 200)
+        bf_svotes += (dc > 0) == (bf_pending > 0) ? 1 : -1;
+    float part = 0;
+    if (bf_pending > 0 && dc > 0) part = dc < bf_pending ? dc : bf_pending;
+    else if (bf_pending < 0 && dc < 0) part = dc > bf_pending ? dc : bf_pending;
+    bf_pending = (bf_pending - part) * 0.8f;           /* requests the game didn't act on fade out */
+    if (part != 0 && bf_kvotes != 0) {
+        /* head yaw in game space g = k * (head - ref) in tracking space -> the view keeps still when ref moves by k*part */
+        float r = atan2f_(ref_yaw_s, ref_yaw_c) + (bf_kvotes > 0 ? part : -part);
+        ref_yaw_s = fsin_(r); ref_yaw_c = fcos_(r);
+    }
+}
+static void body_follow_post(void) {
+    /* head yaw relative to the camera in game space */
+    bf_g = wrapf(atan2f_(hm_vf[0], hm_vf[1]) - atan2f_(hm_cf[0], hm_cf[1]));
+    /* the same angle in tracking space, to learn how the two spaces' yaw signs relate */
+    float (*m)[4] = hmd_pose.mDeviceToAbsoluteTracking.m;
+    float fx = -m[0][2], fz = -m[2][2];
+    if (fx * fx + fz * fz > 0.04f) {
+        float h = wrapf(atan2f_(fx, fz) - atan2f_(ref_yaw_s, ref_yaw_c));
+        if ((h > 0.15f || h < -0.15f) && (bf_g > 0.15f || bf_g < -0.15f) && bf_kvotes > -100 && bf_kvotes < 100)
+            bf_kvotes += (h > 0) == (bf_g > 0) ? 1 : -1;
+    }
+    /* follow only once the sign relation is known */
+    if (bf_kvotes >= 5 || bf_kvotes <= -5) bf_frame = frame;
 }

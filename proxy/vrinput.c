@@ -41,6 +41,7 @@ static short bigger(short a, short b) { int aa = a < 0 ? -a : a, bb = b < 0 ? -b
  * holding the right stick click turns the right stick into the D-pad. */
 static int lc_held, rc_held, rc_used, chord, l3_pulse, r3_pulse, start_pulse, chord_done, chord_recentered;
 static DWORD chord_t0, lc_t0, rc_t0, y_t0; static int y_held, back_pulse, rb_pulse;
+static int menu_dir, menu_lg, menu_rg, lb_pulse; static DWORD menu_rep;
 
 static float dz(float v) { float a = v < 0 ? -v : v; if (a < 0.15f) return 0; return (v < 0 ? -1 : 1) * (a - 0.15f) / 0.85f; }
 
@@ -98,6 +99,38 @@ static int vr_pad(XPad *p) {
     if (rc && !rc_held) rc_used = 0;
     lc_held = lc; rc_held = rc;
 
+    /* menu mode: the RIG inventory / codex hologram is on screen (its panel shader was drawn in the last few frames).
+     * Sticks = d-pad (repeat while held), grips = LB / RB (tabs), triggers = LT / RT, A / B as usual, Y tap = close. */
+    menu_open = menu_mode && frame - menu_last <= 8;
+    if (menu_open) {
+        int dir = 0;
+        for (int h = 0; h < 2; h++) {
+            if (!ok[h]) continue;
+            float x = s[h].rAxis[0].x, y = s[h].rAxis[0].y;
+            if (y > 0.6f && y > x && y > -x) dir = 0x0001; else if (y < -0.6f && -y > x && -y > -x) dir = 0x0002;
+            else if (x < -0.6f) dir = 0x0004; else if (x > 0.6f) dir = 0x0008;
+            if (dir) break;
+        }
+        if (dir != menu_dir) { menu_dir = dir; menu_rep = now + 450; if (dir) b |= dir; }
+        else if (dir && (int)(now - menu_rep) >= 0) { menu_rep = now + 160; b |= dir; }
+        else if (dir && now + 450 - menu_rep < 60) b |= dir;          /* hold the first press for a few polls */
+        int lg = ok[0] && s[0].rAxis[2].x > 0.6f, rg = ok[1] && s[1].rAxis[2].x > 0.6f;
+        if (lg && !menu_lg) lb_pulse = 6;
+        if (rg && !menu_rg) rb_pulse = 6;
+        menu_lg = lg; menu_rg = rg;
+        if (ok[0]) p->bLT = trig_to_byte(s[0].rAxis[1].x);
+        if (ok[1]) p->bRT = trig_to_byte(s[1].rAxis[1].x);
+        if (rp & B_A) b |= 0x1000;
+        if (rp & B_MENU) b |= 0x2000;
+        if (lp & B_A) b |= 0x4000;
+        int yd = (lp & B_MENU) != 0;
+        if (yd && !y_held) y_t0 = now;
+        if (!yd && y_held) back_pulse = 6;
+        y_held = yd;
+        aim_held_frames = 0; left_ability = 0;
+        goto pulses;
+    }
+
     if (ok[0]) {
         float lx = dz(s[0].rAxis[0].x), ly = dz(s[0].rAxis[0].y);
         if (head_move && fp_mode && frame - hm_frame <= 2 && frame - player_frame <= 2) {
@@ -143,6 +176,8 @@ static int vr_pad(XPad *p) {
         if (rp & B_A) b |= 0x1000;                          /* A -> A */
         if (rp & B_MENU) b |= 0x2000;                       /* B -> B */
     }
+pulses:
+    if (lb_pulse > 0) { lb_pulse--; b |= 0x0100; }
     if (start_pulse > 0) { start_pulse--; b |= 0x0010; }
     if (l3_pulse > 0) { l3_pulse--; b |= 0x0040; }
     if (r3_pulse > 0) { r3_pulse--; b |= 0x0080; }
@@ -153,7 +188,9 @@ static int vr_pad(XPad *p) {
     return 1;
 }
 
+static int autoload_on = -1, autoload_presses; static DWORD autoload_t0, autoload_ok_t;
 static DWORD WINAPI h_XInputGetState(DWORD user, XState *st) {
+    if (autoload_on < 0) { autoload_on = exists("autoload.on"); autoload_t0 = autoload_ok_t = GetTickCount(); }
     DWORD r = o_XInputGetState(user, st);
     xin_polls++;
     if (user != 0 || !st) return r;
@@ -167,6 +204,17 @@ static DWORD WINAPI h_XInputGetState(DWORD user, XState *st) {
         if (v.bRT > st->g.bRT) st->g.bRT = v.bRT;
         st->g.sLX = bigger(st->g.sLX, v.sLX); st->g.sLY = bigger(st->g.sLY, v.sLY);
         st->g.sRX = bigger(st->g.sRX, v.sRX); st->g.sRY = bigger(st->g.sRY, v.sRY);
+    }
+    /* autoload.on (testing): press A through the intro / title / main menu ("Continue from last save") until a player
+     * exists, so a relaunch goes straight back into the level. Gives up after 3 minutes. */
+    /* the 3D title room already has a player, so also keep going while menu holograms are on screen; stop once a player
+     * has been there for 5 s with no menu */
+    if (autoload_on > 0) {
+        DWORD now = GetTickCount();
+        if (look_calls > 0 && local_player) { autoload_on = 0; }      /* in control of Isaac: done for good */
+        else if (!local_player || menu_open) autoload_ok_t = now;
+        if (now - autoload_t0 > 180000 || now - autoload_ok_t > 5000) autoload_on = 0;
+        else if (autoload_on && now - autoload_t0 > 8000 && (now - autoload_t0) % 1500 < 120) { st->g.wButtons |= 0x1000; autoload_presses++; }
     }
     st->dwPacketNumber = ++xin_packet;
     return 0;
