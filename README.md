@@ -104,8 +104,9 @@ If DS3VR made Dead Space 3 scarier for you and you'd like to say thanks, you can
 While the inventory or database is open: either stick moves between items, left / right grip switch tabs,
 A selects, B or a tap of Y closes it.
 
-**Gun calibration:** the first time, and after every recenter, raise the weapon and point the controller straight
-ahead for half a second. It's saved to `vr_calib.bin` and reused after that.
+**Gun calibration:** on a fresh install the gun may aim at the floor for the first few seconds. Raise the weapon
+(right grip) and point the controller straight ahead for half a second and it lines up. This happens once (and after
+a recenter); it's saved to `vr_calib.bin` and reused after that.
 
 ## Settings
 
