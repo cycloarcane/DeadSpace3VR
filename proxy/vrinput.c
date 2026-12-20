@@ -127,13 +127,13 @@ static int vr_pad(XPad *p) {
         if (yd && !y_held) y_t0 = now;
         if (!yd && y_held) back_pulse = 6;
         y_held = yd;
-        aim_held_frames = 0; left_ability = 0;
+        aim_held_frames = 0; left_ability = 0; left_kin = 0;
         goto pulses;
     }
 
     if (ok[0]) {
         float lx = dz(s[0].rAxis[0].x), ly = dz(s[0].rAxis[0].y);
-        if (head_move && fp_mode && frame - hm_frame <= 2 && frame - player_frame <= 2) {
+        if (head_move && fp_mode && frame - hm_frame <= 2 && frame - player_frame <= 2 && ui_ctx < 4 && !UI_CAM) {
             /* stick is meant in the view's axes; the game reads it in its camera's axes */
             float Dx = hm_vf[0] * ly - hm_vl[0] * lx, Dz = hm_vf[1] * ly - hm_vl[1] * lx;
             float ny = Dx * hm_cf[0] + Dz * hm_cf[1], nx = -(Dx * hm_cl[0] + Dz * hm_cl[1]);
@@ -149,7 +149,13 @@ static int vr_pad(XPad *p) {
         if (!grip) grip_zone = 0;
         grip_held = grip;
         if (grip_zone == 3 && now - zone_t0 < 1500) b |= 0x8000;      /* stasis recharge: Y held */
-        left_ability = (grip && !grip_zone) || s[0].rAxis[1].x > 0.6f;   /* kinesis / stasis: aim with the left hand */
+        /* kinesis / stasis: aim with the left hand. The game aims them along the gun, so the gun is moved to the left
+         * hand while they aim. stasis_aim 2: for stasis only around the shot (from a half-pulled trigger until 8 frames
+         * after it fires), so the gun stays in the right hand the rest of the time. Kinesis stays continuous. */
+        { static int st_down, st_press = -1000; float lt = s[0].rAxis[1].x;
+          if (lt > 0.6f) { if (!st_down) st_press = frame; st_down = 1; } else st_down = 0;
+          int st_aim = stasis_aim >= 3 ? 0 : stasis_aim >= 2 ? (lt > 0.35f && (!st_down || frame - st_press < 8)) : lt > 0.6f;
+          left_ability = (grip && !grip_zone) || st_aim; left_kin = grip && !grip_zone; }
         if (grip && !grip_zone) { kin = 1; b |= 0x2000; }   /* left grip -> kinesis */
         if (s[0].rAxis[1].x > 0.6f) { kin = 1; b |= 0x8000; }   /* left trigger -> stasis */
         if (lp & B_A) b |= 0x4000;                          /* X -> X */

@@ -403,7 +403,7 @@ static void rig_place(DWORD skel) {
 static void arms_apply(void) {
     arm_applied = 0;
     hpscan_tick(); hpscan2_tick();
-    if (hide_body != 3 || !fp_mode || !local_player || frame - eye_frame > 3 || vr_flat) { arm_status = 0; arm_why0 = (hide_body != 3) | !fp_mode << 1 | !local_player << 2 | (frame - eye_frame > 3) << 3 | (vr_flat != 0) << 4; return; }
+    if (hide_body != 3 || !fp_mode || !local_player || frame - eye_frame > 3 || vr_flat || UI_CAM) { arm_status = 0; arm_why0 = (hide_body != 3) | !fp_mode << 1 | !local_player << 2 | (frame - eye_frame > 3) << 3 | (vr_flat != 0) << 4; return; }
     arm_why0 = 0;
     if (!readable(local_player + 0x190, 4)) { arm_status = -1; return; }
     DWORD skel = *(DWORD *)(local_player + 0x190);
@@ -475,6 +475,44 @@ static void arms_apply(void) {
     /* collapse everything else towards the nearest (fixed) shoulder */
     /* the RIG meter is CPU-skinned to the back bones: leave bones within rig_keep_r of the exoskeleton spine
        (s1..s6) uncollapsed so the meter keeps its shape; its draw is then moved onto the forearm (rig_draw_fix) */
+    /* rig_mesh 2: the meter's own bones (rig_keep_bones) are moved rigidly onto the forearm before the CPU skinning, like
+       the arms: v' = (v - A) s R + B in model space. A = their centroid on the back; back frame = model up / model back
+       (-z); forearm frame = along the IK forearm, face turned about the forearm toward the head (rig_face 1) or the
+       controller's side axis (rig_face 0, the side toward the head); B = rig_along of the way wrist -> elbow, rig_out out. */
+    float RX[16]; int rx_ok = 0;
+    if (rig_mesh == 2 && rig_keep_n > 0 && frame - arm_lik <= 1) {
+        float A[3] = { 0, 0, 0 }; int na = 0;
+        for (int i = 0; i < n; i++) for (int k = 0; k < rig_keep_n; k++) if (b[i].hash == rig_keep_h[k]) { for (int j = 0; j < 3; j++) A[j] += arm_save[b[i].slot][12 + j]; na++; }
+        float Rp[3][3], Tp[3];
+        if (na && arm_player_frame(Rp, Tp)) {
+            for (int j = 0; j < 3; j++) A[j] /= na;
+            A[0] += rig_dx; A[1] += rig_dy; A[2] += rig_dz;
+            float Fa[3][3] = { { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 0 } }, Fb[3][3];
+            Fa[2][0] = Fa[0][1] * Fa[1][2] - Fa[0][2] * Fa[1][1]; Fa[2][1] = Fa[0][2] * Fa[1][0] - Fa[0][0] * Fa[1][2]; Fa[2][2] = Fa[0][0] * Fa[1][1] - Fa[0][1] * Fa[1][0];
+            for (int j = 0; j < 3; j++) Fb[0][j] = (arm_En[0][j] - arm_lTn[j]) * (rig_flip ? -1.0f : 1.0f);
+            float fl = v3norm(Fb[0]);
+            float Hw[3], Hm[3], Mid[3];
+            for (int j = 0; j < 3; j++) { Hw[j] = base_world[12 + j]; for (int k = 0; k < 3; k++) Hw[j] += head_pose.t[k] * base_world[4 * k + j]; }
+            w2m_pos(Hw, Rp, Tp, Hm);
+            for (int j = 0; j < 3; j++) Mid[j] = arm_lTn[j] + (arm_En[0][j] - arm_lTn[j]) * rig_along;
+            float toH[3] = { Hm[0] - Mid[0], Hm[1] - Mid[1], Hm[2] - Mid[2] }, nv[3];
+            if (rig_face) for (int j = 0; j < 3; j++) nv[j] = toH[j];
+            else { float sg = v3dot(arm_lNm[0], toH) < 0 ? -1.0f : 1.0f; for (int j = 0; j < 3; j++) nv[j] = arm_lNm[0][j] * sg; }
+            float dd = v3dot(nv, Fb[0]);
+            for (int j = 0; j < 3; j++) Fb[1][j] = nv[j] - dd * Fb[0][j];
+            if (fl > 1e-3f && v3norm(Fb[1]) > 1e-3f) {
+                { float c = fcos_(rig_roll * 0.0174533f), sn = fsin_(rig_roll * 0.0174533f), x[3];
+                  Fb[2][0] = Fb[0][1] * Fb[1][2] - Fb[0][2] * Fb[1][1]; Fb[2][1] = Fb[0][2] * Fb[1][0] - Fb[0][0] * Fb[1][2]; Fb[2][2] = Fb[0][0] * Fb[1][1] - Fb[0][1] * Fb[1][0];
+                  for (int j = 0; j < 3; j++) { x[j] = c * Fb[1][j] + sn * Fb[2][j]; Fb[2][j] = -sn * Fb[1][j] + c * Fb[2][j]; Fb[1][j] = x[j]; } }
+                float FaT[3][3], R[3][3]; m3T(Fa, FaT); m3mul(FaT, Fb, R);
+                float B[3]; for (int j = 0; j < 3; j++) B[j] = Mid[j] + Fb[1][j] * rig_out;
+                for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) RX[4 * i + j] = R[i][j] * rig_scale; RX[4 * i + 3] = 0; }
+                for (int j = 0; j < 3; j++) RX[12 + j] = B[j] - rig_scale * (A[0] * R[0][j] + A[1] * R[1][j] + A[2] * R[2][j]);
+                RX[15] = 1; rx_ok = 1;
+            }
+        }
+    }
+    rig_bone_n = 0;
     float rk1[3], rk6[3]; int rkon = rig_mesh && rig_keep_r > 0 && rig_skel == skel;
     if (rkon) for (int j = 0; j < 3; j++) { rk1[j] = arm_save[rig_sl[0]][12 + j]; rk6[j] = arm_save[rig_sl[5]][12 + j]; }
     rig_kept = 0;
@@ -482,7 +520,15 @@ static void arms_apply(void) {
         float *m = arm_mtx(skel, b[i].slot), *p = m + 12;
         if (rig_mesh && rig_keep_n >= 0) {          /* explicit list (vr.ini rig_keep_bones = hex hashes) */
             int hit = 0; for (int k = 0; k < rig_keep_n; k++) if (b[i].hash == rig_keep_h[k]) hit = 1;
-            if (hit) { rig_kept++; continue; }
+            if (hit) {
+                rig_kept++;
+                if (rx_ok) {   /* M' = M RX (rows: rotation rows then translation) */
+                    float o[16]; for (int j = 0; j < 16; j++) o[j] = m[j];
+                    for (int r = 0; r < 4; r++) for (int c = 0; c < 3; c++) m[4 * r + c] = o[4 * r] * RX[c] + o[4 * r + 1] * RX[4 + c] + o[4 * r + 2] * RX[8 + c] + (r == 3 ? RX[12 + c] : 0);
+                    rig_bone_n++;
+                }
+                continue;
+            }
         } else if (rkon && arm_seg_d2(p, rk1, rk6) < rig_keep_r * rig_keep_r) {
             /* only along the RIG spine itself, not up into the neck and head */
             float v[3] = { rk6[0] - rk1[0], rk6[1] - rk1[1], rk6[2] - rk1[2] }, w[3] = { p[0] - rk1[0], p[1] - rk1[1], p[2] - rk1[2] };

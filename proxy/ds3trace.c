@@ -566,7 +566,7 @@ __declspec(dllexport) void *WINAPI Direct3DCreate9(DWORD v) {
     if (d3d) { char p[300]; path(p, "trace"); CreateDirectoryA(p, 0); crash_install(); patch(*(void ***)d3d, 16, h_CreateDevice, (void **)&o_CreateDevice);
         if (!cam_status) install_cam_probe();
         if (!head_status) install_head_hook();
-        if (!render_status) install_render_hook(); if (!look_status) install_look_hook(); if (!wpn_status) install_wpn_hook(); if (!rig_status) install_rig_hook(); }
+        if (!render_status) install_render_hook(); if (!look_status) install_look_hook(); if (!wpn_status) install_wpn_hook(); if (!stasis_status) install_stasis_hook(); if (!tk_status) install_tk_hooks(); if (!rig_status) install_rig_hook(); }
     return d3d;
 }
 __declspec(dllexport) long WINAPI Direct3DCreate9Ex(DWORD v, void **o) {

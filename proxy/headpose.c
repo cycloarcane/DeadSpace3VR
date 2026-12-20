@@ -69,7 +69,10 @@ static int look_status, look_calls, look_driven, look_skip, pitch_votes, wpn_sta
 static DWORD camview_self, camview_idx;   /* CameraView object and camera index from the last main-camera update */
 static DWORD get_player_c(void) { return ((DWORD (__cdecl *)(int))0x00436170)(0); }
 static int probe_req, probe_call, fp_mode;   /* fp_mode: 0 off, 1 entity position + height, 2 neck bone */
-static void fp_adjust(float *w); static int player_up(float *U); static int fp_bone_world(DWORD pl, DWORD hash, float *out); static float fp_neck_ahead = 0.10f; static int cutscene_cam = 1, cinema, cinema_frame = -100; static int hide_attached = 1, att_hid, gun_left_frames; static int auto_recenter = 1, auto_recenters, vr_ev_last, vr_ev_n; static int fp_dbg_pelvis, fp_dbg_neck, arm_why0; static int fp_follow_body = 1;
+static void gun_fix_early(void); static void fp_adjust(float *w); static int player_up(float *U); static int fp_bone_world(DWORD pl, DWORD hash, float *out); static int rig_face = 1, rig_flip, rig_bone_n, rig3_dbg[4];
+static int left_kin, ui_ctx = -9, bench_cam = 1, bench_frame = -100;
+#define UI_CAM (frame - bench_frame <= 2)   /* at a bench: the game's own bench camera, Isaac whole */
+static DWORD wpn_obj; static int tk_status, tk_redirected, stasis_status, stasis_calls, stasis_redirected, air_dbg, air_dbg_max; static float fp_neck_ahead = 0.10f; static int cutscene_cam = 1, cinema, cinema_frame = -100, fp_dbg_raw; static float cutscene_in = 3.0f, cutscene_out = 1.0f; static int hide_attached = 1, att_hid, gun_left_frames; static int auto_recenter = 1, auto_recenters, vr_ev_last, vr_ev_n; static int fp_dbg_pelvis, fp_dbg_neck, arm_why0; static int fp_follow_body = 1;
 static void player_probe(DWORD camview);
 static float base_world[16];          /* game's own camera->world for the main camera this frame */
 static int stereo_mode;               /* 1 = same-frame stereo (render twice), 0 = alternate eyes per frame */
@@ -120,7 +123,7 @@ static int readable(DWORD a, DWORD n);
  * is the helmet: vr.ini hide_attached bit 1 / bit 2 hides it in first person (vf 0x70 hide, 0x74 show) */
 static void attached_visibility(DWORD pl) {
     static int shown_mask; static DWORD att_pl;
-    int want = (fp_mode && pl && frame - eye_frame <= 3 && !vr_flat && hide_body == 3) ? hide_attached : 0;
+    int want = (fp_mode && pl && frame - eye_frame <= 3 && !vr_flat && hide_body == 3 && !UI_CAM) ? hide_attached : 0;
     static const int offs[2] = { 0x4BDC, 0x1008 };
     for (int k = 0; k < 2; k++) {
         if (!pl || !readable(pl + offs[k], 4)) continue;
@@ -168,6 +171,7 @@ void __cdecl head_post(DWORD self, DWORD idx) {
         return;
     }
     if (vr_flat) return;
+    gun_fix_early();
     body_follow_pre((float *)cam + 16);
     /* gameplay resumes after loading / menus / pause (no camera update for 2 s): forward = where you look now */
     { static int last_live = -1000; if (auto_recenter && frame - last_live > 120 && frame > 300) { vr_recenter = 1; auto_recenters++; } last_live = frame; }
@@ -278,6 +282,9 @@ static void read_ini(void) {
     if (ini_get(buf, "fp_follow_body", &v)) fp_follow_body = (int)v;
     if (ini_get(buf, "fp_neck_ahead", &v)) fp_neck_ahead = v;
     if (ini_get(buf, "cutscene_cam", &v)) cutscene_cam = (int)v;
+    if (ini_get(buf, "bench_cam", &v)) bench_cam = (int)v;
+    if (ini_get(buf, "cutscene_in", &v)) cutscene_in = v;
+    if (ini_get(buf, "cutscene_out", &v)) cutscene_out = v;
     if (ini_get(buf, "auto_recenter", &v)) auto_recenter = (int)v;
     if (ini_get(buf, "hide_attached", &v)) hide_attached = (int)v;
     if (ini_get(buf, "fp_forward", &v)) fp_fwd = v;
@@ -317,6 +324,8 @@ static void read_ini(void) {
     if (ini_get(buf, "dbg_skip_verts", &v)) dbg_skip_verts = (int)v;
     if (ini_get(buf, "rig_wrist", &v)) rig_wrist = (int)v;
     if (ini_get(buf, "rig_mesh", &v)) rig_mesh = (int)v;
+    if (ini_get(buf, "rig_face", &v)) rig_face = (int)v;
+    if (ini_get(buf, "rig_flip", &v)) rig_flip = (int)v;
     if (ini_get(buf, "arm_left_gun", &v)) arm_left_gun = (int)v;
     if (ini_get(buf, "rig_mode", &v)) rig_mode = (int)v;
     if (ini_get(buf, "rig_keep_r", &v)) rig_keep_r = v;

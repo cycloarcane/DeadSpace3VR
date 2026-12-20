@@ -19,7 +19,8 @@ static int pitch_votes;                          /* runtime cross-check of the s
 /* elevation (rad, + = up) of the right-hand aim ray: controller -z tilted by aim_pitch toward its +y */
 static int hand_elevation(float *elev, float *world) {
     /* kinesis / stasis held: the aim follows the left hand (stasis_aim 1) */
-    int lh = stasis_aim && left_ability && left_valid;
+    /* mode 3: kinesis (left grip) aims from the left hand; the gun stays drawn in the right (free_gun); stasis has its own hook */
+    int lh = left_valid && stasis_aim && (stasis_aim < 3 ? left_ability : left_kin);
     if (!lh && !right_valid) return 0;
     float (*m)[4] = lh ? left_pose.mDeviceToAbsoluteTracking.m : right_pose.mDeviceToAbsoluteTracking.m;
     float ca = fcos_(aim_pitch), sa = fsin_(aim_pitch), d[3];
@@ -40,12 +41,12 @@ static void __fastcall look_hook(void *self, void *edx_unused, float dt, float *
     rig_place(rig_skel);
     /* body follows head: turn the game camera toward where the head looks (body_follow_pre keeps the view still) */
     bf_inj = 0;
-    if (body_follow && !menu_open && frame - cinema_frame > 2 && fp_mode && vr_state == 1 && frame - bf_frame <= 2 && yaw_deg) {
+    if (body_follow && !menu_open && !UI_CAM && frame - cinema_frame > 2 && fp_mode && vr_state == 1 && frame - bf_frame <= 2 && yaw_deg) {
         float d = bf_g * body_follow_rate;
         if (d > 0.1f) d = 0.1f; else if (d < -0.1f) d = -0.1f;      /* at most ~6 deg per update */
         if (d > 0.0005f || d < -0.0005f) { bf_inj = d; *yaw_deg += (bf_svotes < -20 ? -1.0f : 1.0f) * d / 0.0174533f; bf_pending += d; }
     }
-    if (hand_aim < 1 || !fp_mode || vr_state != 1 || frame - eye_frame > 2) { look_skip = 1; return; }
+    if (hand_aim < 1 || !fp_mode || vr_state != 1 || frame - eye_frame > 2 || UI_CAM) { look_skip = 1; return; }
     DWORD owner = (DWORD)self - 0x78;
     if (!readable(owner + 0x60, 4)) { look_skip = 2; return; }
     DWORD pl = *(DWORD *)(owner + 0x60);
@@ -113,13 +114,17 @@ static void hand_world(float N[3][3], float P[3]) {
 }
 static void *gun_fix_w; static int gun_fix_frame = -100;
 /* render_hook: the gun was aimed with the left hand for this update -> back into the right hand for drawing */
-static void gun_fix_for_render(void) {
+/* put the gun back in the right hand after the left-hand stasis / kinesis aim. Called from the camera update (before
+ * the scene copies transforms for drawing) and again from render_hook; only the render call ends it. */
+static void gun_fix_apply(int last) {
     if (gun_fix_frame != frame || !gun_fix_w || !readable((DWORD)gun_fix_w, 0x320) || !readable(*(DWORD *)gun_fix_w + 0x30, 4)) return;
     __attribute__((aligned(16))) float M[16];
     for (int i = 0; i < 16; i++) M[i] = gunM_last[i];
     (*(void (__thiscall **)(void *, float *))(*(DWORD *)gun_fix_w + 0x30))(gun_fix_w, M);
-    gun_fix_frame = -100;
+    if (last) gun_fix_frame = -100;
 }
+static void gun_fix_for_render(void) { gun_fix_apply(1); }
+static void gun_fix_early(void) { gun_fix_apply(0); }
 /* the gun/hand calibration is saved to vr_calib.bin and reused next launch, so the gun points down the hand ray
  * from the first frame (recentre still recalibrates and overwrites it) */
 typedef struct { DWORD magic; float gun_O[3][3], gun_poff[3], armK1[3][3], armO[3], armKL[3][3], armOL[3]; } CalibFile;
@@ -174,7 +179,7 @@ static void free_gun(void *w) {
     M[15] = 1;
     void (__thiscall *set)(void *, float *) = *(void (__thiscall **)(void *, float *))(*(DWORD *)w + 0x30);
     for (int i = 0; i < 16; i++) gunM_last[i] = M[i]; gunM_frame = frame;
-    if (stasis_aim && left_ability && left_valid) {
+    if (stasis_aim && stasis_aim < 3 && left_ability && left_valid) {
         /* kinesis / stasis aim along the gun's laser: during the game update the gun matrix is the left hand's;
            render_hook puts the gun back in the right hand before drawing (gun_fix_*) */
         float NL[3][3], PL[3];
@@ -198,6 +203,7 @@ static void __fastcall wpn_hook(void *w) {
     int why = 0;
     if (hand_aim < 2) why = 1;
     else if (!fp_mode || vr_state != 1 || frame - eye_frame > 2) why = 2;
+    else if (UI_CAM) why = 8;
     else if (!pl || !readable(pl + 0x890, 4)) why = 3;
     else if (!(obj = *(DWORD *)(pl + 0x890)) || !readable(obj + 0xc0, 0xa0)) why = 4;
     else if (!readable(pl + 0xd0, 0x30)) why = 5;
@@ -217,11 +223,108 @@ static void __fastcall wpn_hook(void *w) {
         }
     }
     wpn_why = why;
+    if (gun_is_mine(w)) wpn_obj = (DWORD)w;
     wpn_orig(w);
     if (B) for (int i = 0; i < 40; i++) B[i] = saved[i];
     /* the gun inherits Isaac's hide (hide_body): show it again (FUN_00AE00C0 = entity base show), every ~0.5 s */
     if (body_hidden_mode && frame - gun_shown_frame > 30 && gun_is_mine(w)) { ((void (__thiscall *)(void *))0x00AE00C0)(w); gun_shown_frame = frame; gun_shows++; }
     if (hand_aim >= 3 && why == 0) free_gun(w);
+}
+
+/* ---- stasis from the left hand (stasis_aim 3) ----
+ * FUN_0044C6D0 builds the stasis shot's spawn matrix from the weapon's world matrix (weapon+0xD0: rotation rows) with
+ * the position at the l_weapon bone, then calls FUN_0044C2C0(player, &matrix, super, alt) (cdecl) to spawn it. We swap
+ * the matrix's rotation for the left controller's, oriented by the same gun calibration (gun_O) the right hand uses,
+ * so the shot goes where the left hand points and the gun never moves. */
+#define STASIS_FN 0x0044C2C0
+typedef char (__cdecl *StasisFn)(void *, float *, int, int);
+static StasisFn stasis_orig;
+static char __cdecl stasis_hook(void *pl, float *m, int a, int b) {
+    stasis_calls++;
+    if (stasis_aim >= 3 && left_valid && m && fp_mode && vr_state == 1 && gun_have_calib) {
+        float NL[3][3], PL[3];
+        ctl_world(&left_pose, NL, PL);
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { float v = 0; for (int k = 0; k < 3; k++) v += gun_O[i][k] * NL[k][j]; m[4 * i + j] = v; }
+        stasis_redirected++;
+    }
+    return stasis_orig(pl, m, a, b);
+}
+/* ---- kinesis from the left hand (stasis_aim 3) ----
+ * FUN_0044D750 (fastcall, TK object) builds the kinesis ray from the weapon matrix: origin +0x80, end +0x90 (origin +
+ * forward * range), direction +0xA0 (= weapon row 2). FUN_0044DDC0 (thiscall, out 4x4) hands out the weapon matrix as
+ * the TK aim. Both outputs are rewritten to the left controller (rotation gun_O * controller, as for stasis). */
+#define TKRAY_FN 0x0044D750
+#define TKMAT_FN 0x0044DDC0
+static const unsigned char tkmat_pristine[6] = { 0x55, 0x8b, 0xec, 0x8b, 0x49, 0x60 };
+typedef void (__fastcall *TkRayFn)(void *);
+typedef void (__fastcall *TkMatFn)(void *, void *, float *);
+static TkRayFn tkray_orig; static TkMatFn tkmat_orig;
+/* the left hand as a weapon matrix, exactly as the old gun swap built it (rotation gun_O * controller, grip offsets) */
+static int left_aim_matrix(float *ML) {
+    if (stasis_aim < 3 || !left_ability || !left_valid || !fp_mode || vr_state != 1 || !gun_have_calib) return 0;
+    float NL[3][3], PL[3];
+    ctl_world(&left_pose, NL, PL);
+    for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) { float v = 0; for (int k = 0; k < 3; k++) v += gun_O[i][k] * NL[k][j]; ML[4 * i + j] = v; } ML[4 * i + 3] = 0; }
+    for (int j = 0; j < 3; j++) ML[12 + j] = PL[j] + gun_up * NL[1][j] + gun_fwd * NL[2][j];
+    ML[15] = 1;
+    return 1;
+}
+/* while the kinesis functions run, the weapon's matrix (weapon+0xD0) in memory is the left hand's; restored right after,
+ * so nothing else (drawing, the right-hand aim) ever sees it. Only while kinesis is held (left grip). */
+
+static int tk_swap_begin(float *save) {
+    float ML[16];
+    if (!wpn_obj || !readable(wpn_obj + 0xD0, 0x40) || !left_aim_matrix(ML)) return 0;
+    float *m = (float *)(wpn_obj + 0xD0);
+    for (int i = 0; i < 16; i++) { save[i] = m[i]; m[i] = ML[i]; }
+    tk_redirected++;
+    return 1;
+}
+static void tk_swap_end(float *save) { float *m = (float *)(wpn_obj + 0xD0); for (int i = 0; i < 16; i++) m[i] = save[i]; }
+static void __fastcall tkray_hook(void *self) {
+    float save[16]; int sw = tk_swap_begin(save);
+    tkray_orig(self);
+    if (sw) tk_swap_end(save);
+}
+static void __fastcall tkmat_hook(void *self, void *edx, float *out) {
+    float save[16]; int sw = tk_swap_begin(save);
+    tkmat_orig(self, edx, out);
+    if (sw) tk_swap_end(save);
+}
+static void *hook6(DWORD fn, const unsigned char *pristine, void *hook, int *status) {
+    unsigned char *t = (unsigned char *)fn; DWORD old;
+    for (int i = 0; i < 6; i++) if (t[i] != pristine[i]) { *status = -1; return 0; }
+    unsigned char *tr = VirtualAlloc(0, 4096, 0x3000, 0x40);
+    if (!tr) { *status = -2; return 0; }
+    for (int i = 0; i < 6; i++) tr[i] = t[i];
+    tr[6] = 0xe9; *(DWORD *)(tr + 7) = (DWORD)(t + 6) - (DWORD)(tr + 11);
+    VirtualProtect(t, 6, 0x40, &old);
+    t[0] = 0xe9; *(DWORD *)(t + 1) = (DWORD)hook - (DWORD)(t + 5); t[5] = 0x90;
+    VirtualProtect(t, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), t, 6);
+    *status = 1;
+    return tr;
+}
+static void install_tk_hooks(void) {
+    int s1 = 0, s2 = 0;
+    tkray_orig = (TkRayFn)hook6(TKRAY_FN, look_pristine, (void *)tkray_hook, &s1);
+    tkmat_orig = (TkMatFn)hook6(TKMAT_FN, tkmat_pristine, (void *)tkmat_hook, &s2);
+    tk_status = s1 * 10 + s2; if (!tk_status) tk_status = -9;
+}
+
+static void install_stasis_hook(void) {
+    unsigned char *t = (unsigned char *)STASIS_FN; DWORD old;
+    for (int i = 0; i < 6; i++) if (t[i] != look_pristine[i]) { stasis_status = -1; return; }
+    unsigned char *tr = VirtualAlloc(0, 4096, 0x3000, 0x40);
+    if (!tr) { stasis_status = -2; return; }
+    for (int i = 0; i < 6; i++) tr[i] = t[i];
+    tr[6] = 0xe9; *(DWORD *)(tr + 7) = (DWORD)(t + 6) - (DWORD)(tr + 11);
+    stasis_orig = (StasisFn)tr;
+    VirtualProtect(t, 6, 0x40, &old);
+    t[0] = 0xe9; *(DWORD *)(t + 1) = (DWORD)stasis_hook - (DWORD)(t + 5); t[5] = 0x90;
+    VirtualProtect(t, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), t, 6);
+    stasis_status = 1;
 }
 
 static void install_wpn_hook(void) {

@@ -166,7 +166,32 @@ static void fp_cinema(DWORD p, const float *U, float *w) {
     for (int i = 0; i < 3; i++) { w[i] = L[i]; w[4 + i] = U[i]; w[8 + i] = F[i]; w[12 + i] = cp[i]; }
     w[3] = w[7] = w[11] = 0; w[15] = 1;
 }
+/* the game's active input context (manager DAT_011D1EEC, FUN_00ACCA20): the top non-empty layer's top entry, else the
+ * base context +0x18. Ids from FUN_00417A10: 0 HumanPlayer, 4 UIInventory, 6 UIObjectives, 8 UIPlayerBench, 0x10 SuitKiosk... */
+static int input_ctx(void) {
+    if (!readable(0x011D1EEC, 4)) return -2;
+    DWORD m = *(DWORD *)0x011D1EEC;
+    if (!m || !readable(m, 0x24)) return -2;
+    DWORD layers = *(DWORD *)(m + 0x10), nl = *(DWORD *)(m + 0x14), tab = *(DWORD *)(m + 0x1C), nt = *(DWORD *)(m + 0x20);
+    if (nl > 64 || nt > 256 || !tab) return -3;
+    for (int i = (int)nl - 1; i >= 0; i--) {
+        DWORD L = layers + i * 16;
+        if (!readable(L, 16)) return -4;
+        int cnt = *(int *)(L + 0xC);
+        if (cnt > 0 && cnt < 1000) {
+            DWORD arr = *(DWORD *)(L + 4);
+            if (!readable(arr + cnt * 8 - 4, 4)) return -5;
+            DWORD e = *(DWORD *)(arr + cnt * 8 - 4);
+            if (e < tab || (e - tab) % 12 || (e - tab) / 12 >= nt) return -6;
+            return (int)((e - tab) / 12);
+        }
+    }
+    DWORD c = *(DWORD *)(m + 0x18);
+    return c < nt ? (int)c : -1;
+}
 static void fp_adjust(float *w) {
+    ui_ctx = input_ctx();
+    if (bench_cam && ui_ctx == 8) { bench_frame = frame; return; }   /* bench: keep the game's bench camera */
     DWORD p = get_player();
     if (!p || !readable(p, 0x110)) return;
     float pos[3], U[3], f[3], L[3];
@@ -184,7 +209,8 @@ static void fp_adjust(float *w) {
             /* cutscene: the animated body is far from the entity (6+ m seen) -> leave the game's own cutscene camera
              * (head look still applied), Isaac fully visible, hands not driven (cinema). Hysteresis: in > 1 m, out < 0.4 m. */
             float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            if (cutscene_cam && dd > 1.0f && dd < 400.0f) cinema = 1; else if (!cutscene_cam || dd < 0.16f) cinema = 0;
+            fp_dbg_raw = (int)(sqrtf_(dd) * 1000);   /* zero-G flight stretches the body ~1-1.5 m from the entity: not a cutscene */
+            if (cutscene_cam && dd > cutscene_in * cutscene_in && dd < 400.0f) cinema = 1; else if (!cutscene_cam || dd < cutscene_out * cutscene_out) cinema = 0;
             if (cinema) { cinema_frame = frame; fp_cinema(p, U, w); return; }
             if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 100.0f) {   /* ignore junk (>10 m); smoothed (~0.3 s) so animation sway doesn't jolt the view */
                 static float sd[3]; static int sd_frame = -100;

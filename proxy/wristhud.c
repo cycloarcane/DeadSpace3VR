@@ -121,6 +121,7 @@ static void wrist_hud_draw(void *dev, int eye) {
     float segw = 0.0065f * u1, segh = 0.012f * u1, gapw = 0.0018f * u1, total = NS * segw + (NS - 1) * gapw;
     float x0 = px - total / 2 - 0.012f * u1, y0 = py - segh / 2;
     long fr[4] = { (long)(x0 - 0.002f * u1), (long)(y0 - 0.002f * u1), (long)(x0 + total + 0.002f * u1), (long)(y0 + segh + 0.002f * u1) };
+    if (rig_mesh < 2) {
     hud_rect(dev, bb, fr, 0xff0a0c0e, bw, bh);                   /* dark housing */
     int lit = (int)(hf * NS + 0.999f); if (hf <= 0) lit = 0;
     for (int i = 0; i < NS; i++) {
@@ -138,6 +139,25 @@ static void wrist_hud_draw(void *dev, int eye) {
         float dx = fcos_(a) * R, dy = -fsin_(a) * R;
         long r[4] = { (long)(cxs + dx - dot / 2), (long)(py + dy - dot / 2), (long)(cxs + dx + dot / 2), (long)(py + dy + dot / 2) };
         hud_rect(dev, bb, r, i < slit ? scol : 0xff1c2024, bw, bh);
+    }
+    }
+    /* oxygen (player+0x4C78, the value the game's GetPlayerAirValue script call returns): a thin white bar under the
+     * health bar, only while it's below the most seen (in vacuum) or changed in the last 3 s. Max = highest seen. */
+    if (local_player && readable(local_player + 0x4C78, 4)) {
+        static float air_max, air_prev; static int air_chg = -1000;
+        float a = *(float *)(local_player + 0x4C78);
+        if (a >= 0 && a < 100000.0f) {
+            if (a > air_max) air_max = a;
+            if (a != air_prev) { air_chg = frame; air_prev = a; }
+            air_dbg = (int)(a * 100); air_dbg_max = (int)(air_max * 100);
+            if (air_max > 0 && (a < air_max * 0.999f || frame - air_chg < 180)) {
+                float af = a / air_max, ah = 0.004f * u1, ay = y0 + segh + 0.006f * u1;
+                long fr2[4] = { (long)(x0 - 0.002f * u1), (long)(ay - 0.002f * u1), (long)(x0 + total + 0.002f * u1), (long)(ay + ah + 0.002f * u1) };
+                hud_rect(dev, bb, fr2, 0xff0a0c0e, bw, bh);
+                long r2[4] = { (long)x0, (long)ay, (long)(x0 + total * af), (long)(ay + ah) };
+                hud_rect(dev, bb, r2, af > 0.25f ? 0xffe8f0f4 : 0xffe83a2a, bw, bh);
+            }
+        }
     }
     ((Rel_t)VFN(bb, 2))(bb);
     hud_px = (int)px; hud_py = (int)py;
@@ -165,8 +185,63 @@ static int m4inv_affine(const float *m, float *o) {
     for (int j = 0; j < 3; j++) o[12 + j] = -(m[12] * o[j] + m[13] * o[4 + j] + m[14] * o[8 + j]);
     return 1;
 }
+/* rig_mesh 3: the meters are rigid VFX draws, c4 = object -> this eye's view. Object -> world W = c4 V^-1 (V = whichever
+ * eye view puts the object nearest Isaac's back), moved in world: W' = W X with X = back frame (Isaac's up / back) ->
+ * forearm frame (facing the head), scaled rig_scale about the spine anchor A. c4' = W' V, c8' = c4' c4^-1 c8. */
+
+static int rig_draw_fix3(void *d, int ps, UINT nv) {
+    if (rig_mesh != 3 || !fp_mode || hide_body != 3 || frame - arm_lik > 1 || !local_player) return 0;
+    if (!((ps == rig_ps_h && nv == 42) || (ps == rig_ps_s && nv == 24))) return 0;
+    float Rp[3][3], Tp[3];
+    if (!arm_player_frame(Rp, Tp)) return 0;
+    /* anchor on the back: the meters' own origin, remembered per frame from the first meter draw, else the player
+       position raised by rig_dy */
+    static float A[3]; static int A_frame = -100;
+    float Vi[2][16], W[2][16], best = 1e9f; int be = -1;
+    for (int e = 0; e < 2; e++) {
+        if (!m4inv_affine(eye_view_g[e], Vi[e])) continue;
+        m4mul(vs_c4, Vi[e], W[e]);
+        float q = 0; for (int j = 0; j < 3; j++) { float t = W[e][12 + j] - (Tp[j] + Rp[1][j] * 1.2f); q += t * t; }
+        if (q < best) { best = q; be = e; }
+    }
+    if (be < 0) return 0;
+    rig3_dbg[0] = (int)(sqrtf_(best) * 1000); rig3_dbg[1] = be; rig3_dbg[2] = stereo_pass_now();
+    if (best > 1.5f * 1.5f) return 0;    /* not near Isaac: leave it */
+    if (frame != A_frame) { for (int j = 0; j < 3; j++) A[j] = W[be][12 + j]; A_frame = frame; }
+    /* frames in world: back (up = Isaac up, normal = Isaac's back = -forward), forearm (IK, model -> world) */
+    float Fa[3][3], Fb[3][3];
+    for (int j = 0; j < 3; j++) { Fa[0][j] = Rp[1][j]; Fa[1][j] = -Rp[2][j]; }
+    Fa[2][0] = Fa[0][1] * Fa[1][2] - Fa[0][2] * Fa[1][1]; Fa[2][1] = Fa[0][2] * Fa[1][0] - Fa[0][0] * Fa[1][2]; Fa[2][2] = Fa[0][0] * Fa[1][1] - Fa[0][1] * Fa[1][0];
+    float Ew[3], Ww[3]; v3mul(arm_En[0], Rp, Ew); v3mul(arm_lTn, Rp, Ww);
+    for (int j = 0; j < 3; j++) { Ew[j] += Tp[j]; Ww[j] += Tp[j]; Fb[0][j] = (Ew[j] - Ww[j]) * (rig_flip ? -1.0f : 1.0f); }
+    if (v3norm(Fb[0]) < 1e-3f) return 0;
+    float Mid[3], Hw[3], nv3[3];
+    for (int j = 0; j < 3; j++) { Mid[j] = Ww[j] + (Ew[j] - Ww[j]) * rig_along; Hw[j] = base_world[12 + j]; for (int k = 0; k < 3; k++) Hw[j] += head_pose.t[k] * base_world[4 * k + j]; nv3[j] = Hw[j] - Mid[j]; }
+    float dd = v3dot(nv3, Fb[0]);
+    for (int j = 0; j < 3; j++) Fb[1][j] = nv3[j] - dd * Fb[0][j];
+    if (v3norm(Fb[1]) < 1e-3f) return 0;
+    Fb[2][0] = Fb[0][1] * Fb[1][2] - Fb[0][2] * Fb[1][1]; Fb[2][1] = Fb[0][2] * Fb[1][0] - Fb[0][0] * Fb[1][2]; Fb[2][2] = Fb[0][0] * Fb[1][1] - Fb[0][1] * Fb[1][0];
+    { float c = fcos_(rig_roll * 0.0174533f), sn = fsin_(rig_roll * 0.0174533f), x[3];
+      for (int j = 0; j < 3; j++) { x[j] = c * Fb[1][j] + sn * Fb[2][j]; Fb[2][j] = -sn * Fb[1][j] + c * Fb[2][j]; Fb[1][j] = x[j]; } }
+    float FaT[3][3], R[3][3]; m3T(Fa, FaT); m3mul(FaT, Fb, R);
+    float B[3], X[16];
+    for (int j = 0; j < 3; j++) B[j] = Mid[j] + Fb[1][j] * rig_out + Fb[0][j] * rig_dy + Fb[2][j] * rig_dx;
+    for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) X[4 * i + j] = R[i][j] * rig_scale; X[4 * i + 3] = 0; }
+    for (int j = 0; j < 3; j++) X[12 + j] = B[j] - rig_scale * (A[0] * R[0][j] + A[1] * R[1][j] + A[2] * R[2][j]);
+    X[15] = 1;
+    float Wn[16], N8[32], c4i[16], P[16];
+    if (!m4inv_affine(vs_c4, c4i)) return 0;
+    m4mul(c4i, vs_c8, P);
+    m4mul(W[be], X, Wn);
+    m4mul(Wn, eye_view_g[be], N8);
+    m4mul(N8, P, N8 + 16);
+    o_SetVSConstF(d, 4, N8, 8);
+    rig_mesh_n++; rig3_dbg[3]++;
+    return 1;
+}
 static int rig_draw_fix(void *d, int ps, UINT nv) {
-    if (!rig_mesh || !fp_mode || hide_body != 3 || !rig_skel || frame - rig_frame > 1 || frame - arm_lik > 1) return 0;
+    if (rig_mesh == 3) return rig_draw_fix3(d, ps, nv);
+    if (rig_mesh != 1 || !fp_mode || hide_body != 3 || !rig_skel || frame - rig_frame > 1 || frame - arm_lik > 1) return 0;
     if (!((ps == rig_ps_h && nv == 42) || (ps == rig_ps_s && nv == 24))) return 0;
     int eye = stereo_pass_now(); if (eye < 0) eye = 0;
     float Rp[3][3], Tp[3];
