@@ -130,12 +130,40 @@ static char *fmtf(char *o, float f) {   /* tiny float printer: sign, int, 3 deci
 /* once per Present: pump events and run the compositor frame loop so the runtime keeps poses fresh */
 static void vr_frame(void) {
     if (vr_state == 0 || (vr_state < 0 && frame % 600 == 300)) vr_init();   /* start VR from Present, not from gameplay */
-    if (vr_state != 1) return;
+    if (vr_state != 1) {   /* no headset (2D testing): still log the state checks every ~2 s */
+        if (frame % 120 == 0) {
+            char b[512];
+            wsprintfA(b, "frame %d vr_state %d menu_age %d look_calls %d wpn_calls %d xin_polls %d pad btn %04x L %d,%d LT %d RT %d player %08x\r\n", frame, vr_state, frame - menu_last, look_calls, wpn_calls, xin_polls, xin_btn_seen, xin_lx, xin_ly, xin_lt, xin_rt, get_player_c()); xin_btn_seen = 0;
+            {   /* gravity check: player up row (+0xE0) and the game camera's up / forward rows */
+                char *o = b; while (*o) o++; o -= 2;
+                DWORD pl = get_player_c(); float *cw = (float *)MAIN_CAM + 16;
+                o += wsprintfA(o, " pup");
+                if (pl && readable(pl + 0xD0, 0x40)) for (int i = 0; i < 3; i++) o += wsprintfA(o, " %d", (int)(((float *)(pl + 0xE0))[i] * 1000)); else o += wsprintfA(o, " -");
+                o += wsprintfA(o, " cup %d %d %d cfwd %d %d %d\r\n", (int)(cw[4] * 1000), (int)(cw[5] * 1000), (int)(cw[6] * 1000), (int)(cw[8] * 1000), (int)(cw[9] * 1000), (int)(cw[10] * 1000));
+            }
+            HANDLE keep = out; flush(); out = create("trace\\flat.txt");
+            if (out != (HANDLE)-1) { put(b); flush(); CloseHandle(out); }
+            out = keep;
+        }
+        return;
+    }
     struct VREvent_t ev; int nev = 0;
-    while (nev++ < 32 && vrsys->PollNextEvent(&ev, sizeof ev)) {}
+    while (nev++ < 32 && vrsys->PollNextEvent(&ev, sizeof ev)) { vr_ev_last = ev.eventType; vr_ev_n++; }
     static TrackedDevicePose_t p[16];
     int e = vrcomp->WaitGetPoses(p, 16, 0, 0);
     if (e) wgp_err = e; else { hmd_pose = p[0]; hmd_frames++; }
+    /* the headset's own recentre (Meta button hold, WiVRn) makes the tracked pose jump in one frame: recentre the game
+     * too, so one recentre is enough. Normal head motion never moves 20 cm or turns 25 deg between two frames. */
+    if (!e && hmd_pose.bPoseIsValid && auto_recenter) {
+        static float pp[3], pf[2]; static int have; static DWORD pt; DWORD nt = GetTickCount();
+        if (nt - pt > 40) have = 0;     /* only compare two quick consecutive frames (loading stalls look like jumps) */
+        pt = nt;
+        float (*m)[4] = hmd_pose.mDeviceToAbsoluteTracking.m, f[2] = { -m[0][2], -m[2][2] }, l = sqrtf_(f[0] * f[0] + f[1] * f[1]);
+        if (l > 0.3f) { f[0] /= l; f[1] /= l;
+            float dx = m[0][3] - pp[0], dy = m[1][3] - pp[1], dz2 = m[2][3] - pp[2];
+            if (have && (dx * dx + dy * dy + dz2 * dz2 > 0.04f || f[0] * pf[0] + f[1] * pf[1] < 0.906f)) { vr_recenter = 1; auto_recenters++; }
+            pp[0] = m[0][3]; pp[1] = m[1][3]; pp[2] = m[2][3]; pf[0] = f[0]; pf[1] = f[1]; have = 1; }
+    }
     if (frame % 120 == 1) right_idx = vrsys->GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole_TrackedControllerRole_RightHand);
     if (!e && right_idx < 16 && p[right_idx].bPoseIsValid) { right_pose = p[right_idx]; right_valid = 1; } else right_valid = 0;
     if (frame % 120 == 2) left_idx = vrsys->GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole_TrackedControllerRole_LeftHand);
@@ -144,7 +172,7 @@ static void vr_frame(void) {
         char b[2400], *o = b; float (*m)[4] = hmd_pose.mDeviceToAbsoluteTracking.m;
         o += wsprintfA(o, "frame %d hmd_frames %d wgp_err %d valid %d submits %d sub_err %d stereo %d mono %d render_hook %d xinput %d polls %d vr_polls %d mono_why %x look %d/%d/%d skip %d wpn %d/%d/%d why %d free %d skipown %d xz %d %d votes %d b0 %d tgt %d yawt %d (mdeg) near %d/%d (mm) body %d/%x gunshow %d arms %d/%d/%d ik %d/%d/%d fingers %d draws %d min %d max %d pairbad %d ui %d hud %d/%d/%d at %d,%d hp %08x rig %d/%d moved %d upd %d mesh %d kept %d rel %d err %d/%d vals %d/%d %d/%d camview %08x idx %u inst %08x player %08x\r\nraw: ", frame, hmd_frames, wgp_err, hmd_pose.bPoseIsValid, sub_count, sub_err, stereo_frames, mono_frames, render_status, xin_status, xin_polls, xin_vr_polls, mono_why, look_status, look_calls, look_driven, look_skip, wpn_status, wpn_calls, wpn_swapped, wpn_why, gun_free_frames, gun_skip_owner, (int)(wpn_xz[0] * 1000), (int)(wpn_xz[1] * 1000), pitch_votes, (int)(look_last_b0 * 57296), (int)(look_last_target * 57296), (int)(look_last_yaw_t * 57296), (int)(near_game * 1000), (int)(near_set * 1000), body_hidden_mode, local_player && readable(local_player + 0x16c, 4) ? *(DWORD *)(local_player + 0x168) : 0, gun_shows, arm_status, arm_kept, arm_dropped, arm_calibrated, arm_ik_why, arm_ik_frames, arm_fingers, last_draws, draws_min, draws_max, pair_bad, ui_scaled, hud_status, hud_drawn, hp_found, hud_px, hud_py, hp_obj, rig_status, rig_calls, rig_moved, rig_placed_n, rig_mesh_n, rig_kept, rig_rel, rig_err0, rig_err1, hp_obj && readable(hp_obj + 0xF0, 0x18) ? (int)(*(float *)(hp_obj + 0xF8) * 100) : -1, hp_obj && readable(hp_obj + 0xF0, 0x18) ? (int)(*(float *)(hp_obj + 0xF4) * 100) : -1, hp_obj && readable(hp_obj + 0xF0, 0x18) ? (int)(*(float *)(hp_obj + 0x100) * 100) : -1, hp_obj && readable(hp_obj + 0xF0, 0x18) ? (int)(*(float *)(hp_obj + 0x104) * 100) : -1, camview_self, camview_idx, camview_self ? *(DWORD *)(camview_self + 0x1c) + camview_idx * 0x350 : 0, get_player_c());
         o += wsprintfA(o, " rigdbg o %d,%d,%d A %d,%d,%d B %d,%d,%d cam %d,%d,%d Tp %d,%d,%d new %d,%d,%d oview %d,%d,%d", rig_dbg[0][0], rig_dbg[0][1], rig_dbg[0][2], rig_dbg[1][0], rig_dbg[1][1], rig_dbg[1][2], rig_dbg[2][0], rig_dbg[2][1], rig_dbg[2][2], rig_dbg[3][0], rig_dbg[3][1], rig_dbg[3][2], rig_dbg[4][0], rig_dbg[4][1], rig_dbg[4][2], rig_dbg[5][0], rig_dbg[5][1], rig_dbg[5][2], rig_dbg[6][0], rig_dbg[6][1], rig_dbg[6][2]);
-        o += wsprintfA(o, " menu %d/%d fix %d P %d/%d mods %d hv %d/%d follow %d g %d kv %d sv %d pend %d inj %d (mdeg) live %d", menu_open, frame - menu_last, menu_fix, frame - menu_Pok[0], frame - menu_Pok[1], menu_mods, (int)(menu_hv[0] * 1000), (int)(menu_hv[1] * 1000), body_follow, (int)(bf_g * 57296), bf_kvotes, bf_svotes, (int)(bf_pending * 57296), (int)(bf_inj * 57296), frame - bf_frame <= 2);
+        o += wsprintfA(o, " menu %d/%d fix %d P %d/%d mods %d hv %d/%d follow %d g %d kv %d sv %d pend %d inj %d (mdeg) live %d fp pelvis %d neck %d armwhy %x recentre %d ev %d/%d stasis %d/%d att %d cinema %d ", menu_open, frame - menu_last, menu_fix, frame - menu_Pok[0], frame - menu_Pok[1], menu_mods, (int)(menu_hv[0] * 1000), (int)(menu_hv[1] * 1000), body_follow, (int)(bf_g * 57296), bf_kvotes, bf_svotes, (int)(bf_pending * 57296), (int)(bf_inj * 57296), frame - bf_frame <= 2, fp_dbg_pelvis, fp_dbg_neck, arm_why0, auto_recenters, vr_ev_n, vr_ev_last, left_ability, gun_left_frames, att_hid, frame - cinema_frame <= 2);
         draws_min = 1 << 30; draws_max = 0;
         for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) o = fmtf(o, m[i][j]);
         o += wsprintfA(o, "\r\nhead t: "); for (int i = 0; i < 3; i++) o = fmtf(o, head_pose.t[i]);

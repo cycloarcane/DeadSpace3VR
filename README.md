@@ -16,15 +16,19 @@ your arm. Works with SteamVR on Windows, and on Linux through Proton with SteamV
   field of view.
 - **First person:** the camera sits in Isaac's head and his body is hidden, except for forearms that follow your
   controllers.
-- **Gun in your hand:** the weapon follows the right controller and shots go where its laser points. While you
-  aim, the left hand holds the gun the way the game animates it.
+- **Gun in your hand:** the weapon follows the right controller and shots go where its laser points. Both hands
+  are your own (`arm_left_gun = 2` puts the left hand back on the gun, like the original game).
 - **Health and stasis on your left forearm**, styled after the RIG spine.
 - **Gestures from DS2PCVR:** left grip by your temple opens the RIG, on your right chest uses a med pack, at
   the centre of your chest recharges stasis.
 - **Isaac turns with you:** he faces wherever you look, so forward on the stick is always your forward and
-  popups appear in front of you. No recentering needed.
+  popups appear in front of you. The view recentres itself when gameplay starts and when you recentre the
+  headset.
+- **Gravity that changes:** when the ship rolls and you run along its windows, or you float in zero G, first
+  person follows Isaac's own up, so forward stays forward.
+- **Cutscenes in first person** from Isaac's eyes, with the game animating his hands.
 - **Inventory and database in front of you,** navigable with the sticks and grips (see Controls).
-- **Menus, loading screens and cutscenes** on a floating screen; in-game messages scaled to stay readable.
+- **Menus and loading screens** on a floating screen; in-game messages and popups scaled to stay readable.
 - **Live tuning:** `vr.ini` is re-read every second, so changes apply without restarting.
 
 ## No game files in this repo
@@ -121,11 +125,16 @@ Everything lives in `vr.ini` next to the game, with a comment on each line. The 
 | `hud_size` | Size of the forearm gauges |
 | `stasis_aim` | 1 = aim kinesis and stasis with the left hand (experimental) |
 | `body_follow` | 0 = Isaac only turns with the right stick (then hold both stick clicks to recenter) |
+| `arm_left_gun` | 0 = left hand follows its controller, 1 = on the gun while aiming, 2 = always on the gun |
+| `auto_recenter` | 0 = only recenter with both stick clicks |
+| `cutscene_cam` | 0 = no first-person cutscenes |
 | `menu_yaw`, `menu_face`, `menu_dist`, `menu_pitch` | Where the inventory hologram sits: around you, facing, distance, tilt |
 
 ## Known issues
 
-- Isaac isn't hidden in cutscenes, and the cutscene camera stays at his head.
+- Cutscenes are detected by Isaac's animated body moving away from his gameplay position, so a short one where he
+  barely moves stays in normal first person with your own hands.
+- The helmet can show for a moment when it first appears, before it's hidden.
 - Kinesis and stasis follow the gun's laser, as in the original game. `stasis_aim = 1` aims them with the left
   hand, but the gun visibly jumps to that hand while you do.
 - Moving the game's own RIG meter onto the arm (`rig_mesh = 1`) is unfinished. The drawn gauges are the default.

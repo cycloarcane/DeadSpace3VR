@@ -43,6 +43,22 @@ static int arm_bones(DWORD skel, ArmBone *out, int max) {
 }
 
 static int arm_find(ArmBone *b, int n, DWORD h) { for (int i = 0; i < n; i++) if (b[i].hash == h) return i; return -1; }
+static void orth_rows(const float *m, float R[3][3]);
+/* a bone (m_pelvis, m_neck2) in world space (bone matrices are model space; world = m * Rp + Tp). Called from the camera update, before
+ * the render, so the bones are the game's own (arms.c only collapses them during the render). */
+static int fp_bone_world(DWORD pl, DWORD hash, float *out) {
+    static ArmBone b[ARM_MAX];
+    if (!pl || !readable(pl + 0xD0, 0x40) || !readable(pl + 0x190, 4)) return 0;
+    DWORD skel = *(DWORD *)(pl + 0x190);
+    if (!skel || !readable(skel + 0xBC, 4) || !readable(skel + 0xB8, 4)) return 0;
+    int n = arm_bones(skel, b, ARM_MAX), i = arm_find(b, n, hash);
+    if (i < 0) return 0;
+    float *m = arm_mtx(skel, b[i].slot) + 12, *T = (float *)(pl + 0x100), R[3][3];
+    if (!readable((DWORD)m, 12)) return 0;
+    orth_rows((float *)(pl + 0xD0), R);
+    for (int j = 0; j < 3; j++) out[j] = T[j] + m[0] * R[0][j] + m[1] * R[1][j] + m[2] * R[2][j];
+    return 1;
+}
 static int arm_in(const DWORD *l, int n, DWORD h) { for (int i = 0; i < n; i++) if (l[i] == h) return 1; return 0; }
 static float arm_seg_d2(const float *p, const float *a, const float *b) {
     float ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, ap[3] = { p[0] - a[0], p[1] - a[1], p[2] - a[2] };
@@ -249,8 +265,8 @@ static void arms_ik(DWORD skel, ArmBone *b, int n, const unsigned char *keep, in
         for (int j = 0; j < 3; j++) Tn[1][j] = Gp[j] + o[j];
         have[1] = 1;
     }
-    /* two-handed aim (original DS3): while the weapon is raised the left hand holds the gun where the animation had it */
-    if (arm_left_gun && armL_have && have[1] && aim_held_frames > 0) {
+    /* two-handed grip (original DS3): with arm_left_gun 2 always, with 1 only while the weapon is raised; the left hand holds the gun where the animation had it */
+    if (arm_left_gun && armL_have && have[1] && !left_ability && (arm_left_gun >= 2 || aim_held_frames > 0)) {   /* 2 = always (original DS3), 1 = only while aiming; stasis / kinesis free the left hand */
         float Gw[3][3], Gm[3][3], Gp[3], o[3];
         orth_rows(gunM_last, Gw); w2m_rot(Gw, Rp, Gm); w2m_pos(gunM_last + 12, Rp, Tp, Gp);
         m3mul(armKL, Gm, Wn[0]); v3mul(armOL, Gm, o);
@@ -387,7 +403,8 @@ static void rig_place(DWORD skel) {
 static void arms_apply(void) {
     arm_applied = 0;
     hpscan_tick(); hpscan2_tick();
-    if (hide_body != 3 || !fp_mode || !local_player || frame - eye_frame > 3 || vr_flat) { arm_status = 0; return; }
+    if (hide_body != 3 || !fp_mode || !local_player || frame - eye_frame > 3 || vr_flat) { arm_status = 0; arm_why0 = (hide_body != 3) | !fp_mode << 1 | !local_player << 2 | (frame - eye_frame > 3) << 3 | (vr_flat != 0) << 4; return; }
+    arm_why0 = 0;
     if (!readable(local_player + 0x190, 4)) { arm_status = -1; return; }
     DWORD skel = *(DWORD *)(local_player + 0x190);
     static ArmBone b[ARM_MAX]; static unsigned char keep[ARM_MAX];
@@ -407,6 +424,9 @@ static void arms_apply(void) {
     float r2 = arm_radius * arm_radius;
     arm_sides(skel, b, n);
     arm_kept = arm_dropped = 0;
+    /* the head / helmet must never ride along with the hands: unsided bones near the neck are always dropped, even
+     * when a forearm passes close to them (arms up while floating, cutscenes) */
+    float *neck = 0; { int q = arm_find(b, n, 0x26abea81); if (q >= 0) neck = arm_mtx(skel, b[q].slot) + 12; }   /* m_neck2 */
     for (int i = 0; i < n; i++) {
         float *p = arm_mtx(skel, b[i].slot) + 12;
         int k;
@@ -421,7 +441,9 @@ static void arms_apply(void) {
             if (k && arm_extent < 2 && arm_seg_d2(p, S[s2], E[s2]) < arm_seg_d2(p, E[s2], W[s2]) && arm_seg_d2(p, W[s2], H[s2]) > r2) k = 0;
         } else {
             k = 0;
-            for (int s2 = 0; s2 < 2 && !k; s2++) {
+            float dn[3] = { 0, 0, 0 }; if (neck) for (int j = 0; j < 3; j++) dn[j] = p[j] - neck[j];
+            int near_head = neck && dn[0] * dn[0] + dn[1] * dn[1] + dn[2] * dn[2] < 0.30f * 0.30f;
+            for (int s2 = 0; s2 < 2 && !k && !near_head; s2++) {
                 float a[3] = { S[s2][0] + (E[s2][0] - S[s2][0]) * 0.25f, S[s2][1] + (E[s2][1] - S[s2][1]) * 0.25f, S[s2][2] + (E[s2][2] - S[s2][2]) * 0.25f };
                 if ((arm_extent >= 2 && arm_seg_d2(p, a, E[s2]) < 0.0036f) || arm_seg_d2(p, E[s2], W[s2]) < 0.0036f) k = 1;
             }
@@ -441,7 +463,7 @@ static void arms_apply(void) {
     }
     for (int s2 = 0; s2 < 2; s2++) for (int j = 0; j < 3; j++) arm_En[s2][j] = E[s2][j];
     /* arms follow the controllers */
-    if (arm_ik) arms_ik(skel, b, n, keep, ch, S, E, W, H);
+    if (arm_ik && frame - cinema_frame > 2) arms_ik(skel, b, n, keep, ch, S, E, W, H);   /* cutscenes: the game animates the arms */
     /* RIG on the wrist (DS2PCVR native wrist HUD): the exoskeleton spine bones m_exeoSpine01..06 (spine meter mesh,
        health meter VFX on 06) are moved, shrunk by rig_scale, onto the top of the left forearm instead of collapsed */
     if (rig_wrist || rig_mesh) {

@@ -40,7 +40,7 @@ static void __fastcall look_hook(void *self, void *edx_unused, float dt, float *
     rig_place(rig_skel);
     /* body follows head: turn the game camera toward where the head looks (body_follow_pre keeps the view still) */
     bf_inj = 0;
-    if (body_follow && !menu_open && fp_mode && vr_state == 1 && frame - bf_frame <= 2 && yaw_deg) {
+    if (body_follow && !menu_open && frame - cinema_frame > 2 && fp_mode && vr_state == 1 && frame - bf_frame <= 2 && yaw_deg) {
         float d = bf_g * body_follow_rate;
         if (d > 0.1f) d = 0.1f; else if (d < -0.1f) d = -0.1f;      /* at most ~6 deg per update */
         if (d > 0.0005f || d < -0.0005f) { bf_inj = d; *yaw_deg += (bf_svotes < -20 ? -1.0f : 1.0f) * d / 0.0174533f; bf_pending += d; }
@@ -111,7 +111,7 @@ static void hand_world(float N[3][3], float P[3]) {
     for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { N[i][j] = 0; for (int k = 0; k < 3; k++) N[i][j] += h.r[i][k] * base_world[4 * k + j]; }
     for (int j = 0; j < 3; j++) { P[j] = base_world[12 + j]; for (int k = 0; k < 3; k++) P[j] += h.t[k] * base_world[4 * k + j]; }
 }
-static void *gun_fix_w; static int gun_fix_frame = -100, gun_left_frames;
+static void *gun_fix_w; static int gun_fix_frame = -100;
 /* render_hook: the gun was aimed with the left hand for this update -> back into the right hand for drawing */
 static void gun_fix_for_render(void) {
     if (gun_fix_frame != frame || !gun_fix_w || !readable((DWORD)gun_fix_w, 0x320) || !readable(*(DWORD *)gun_fix_w + 0x30, 4)) return;

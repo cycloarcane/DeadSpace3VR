@@ -49,7 +49,7 @@ static void rot_axis(const float *u, float t, float *R) {
     R[15] = 1;
 }
 static int menu_fix_const(UINT start, const float *v, UINT n, float *out) {
-    if (!menu_fix || !menu_block || !fp_mode || n > 16) return 0;
+    if (!menu_fix || !menu_block || !fp_mode || n > 16 || frame - menu_last > 8) return 0;   /* only while the RIG menu is confirmed open */
     int vs = shader_id(cur_vs);
     int reg = vs == 237 ? 4 : vs == 128 ? 8 : vs == 89 ? 0 : -1;
     if (reg < 0 || start > (UINT)reg || start + n < (UINT)reg + 4) return 0;

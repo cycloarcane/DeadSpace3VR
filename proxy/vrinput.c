@@ -191,6 +191,7 @@ pulses:
 static DWORD WINAPI h_XInputGetState(DWORD user, XState *st) {
     DWORD r = o_XInputGetState(user, st);
     xin_polls++;
+    if (user == 0 && st && r == 0) { xin_btn_seen |= st->g.wButtons; xin_lx = st->g.sLX; xin_ly = st->g.sLY; xin_lt = st->g.bLT; xin_rt = st->g.bRT; }
     if (user != 0 || !st) return r;
     XPad v = { 0 };
     if (!vr_pad(&v)) return r;

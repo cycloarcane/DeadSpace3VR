@@ -113,21 +113,105 @@ static void player_probe(DWORD camview) {
 }
 
 /* First person: replace the game camera's base transform with a level, yaw-only frame at Isaac's neck (or, as a
- * fallback, at the entity position + fp_height). Head tracking is applied on top by cam_set_eye. Assumes Y-up. */
+ * fallback, at the entity position + fp_height). Head tracking is applied on top by cam_set_eye. "Level" means
+ * relative to Isaac's own up (entity row +0xE0), not world Y: gravity can turn (chapter 2, the ship rolls and Isaac
+ * runs on the windows) and a world-level camera then makes "forward" point into the wall. */
 static float fp_height = 1.62f, fp_fwd = 0.25f, fp_rise = 0.10f;
+static int player_up(float *U) {
+    U[0] = 0; U[1] = 1; U[2] = 0;
+    DWORD p = get_player();
+    if (!p || !readable(p + 0xD0, 0x40)) return 0;
+    float *u = (float *)(p + 0xE0), l = sqrtf_(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    if (l < 0.5f || l > 2.0f) return 0;
+    for (int i = 0; i < 3; i++) U[i] = u[i] / l;
+    return 1;
+}
+/* cutscene first person: eyes at the animated neck, facing where the body faces (shoulder line x up). The sign of
+ * that cross product is learnt in normal play against the entity's forward row (+0xF0); the left-axis sign against the
+ * game camera's row 0, as fp_adjust does. Smoothed so animation jitter doesn't shake the view. */
+static int cin_fvotes, cin_lflip;
+static int fp_shoulder_fwd(DWORD p, const float *U, float *f) {
+    float ls[3], rs[3];
+    if (!fp_bone_world(p, 0xe4540033, ls) || !fp_bone_world(p, 0x0c5c8dad, rs)) return 0;   /* l_shoulder, r_shoulder */
+    float s[3] = { rs[0] - ls[0], rs[1] - ls[1], rs[2] - ls[2] };
+    f[0] = U[1] * s[2] - U[2] * s[1]; f[1] = U[2] * s[0] - U[0] * s[2]; f[2] = U[0] * s[1] - U[1] * s[0];
+    float d = f[0] * U[0] + f[1] * U[1] + f[2] * U[2]; for (int i = 0; i < 3; i++) f[i] -= d * U[i];
+    float l = sqrtf_(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]); if (l < 0.05f) return 0;
+    for (int i = 0; i < 3; i++) f[i] /= l;
+    return 1;
+}
+static void fp_cinema_learn(DWORD p, const float *U) {
+    float f[3]; if (!readable(p + 0xF0, 12) || !fp_shoulder_fwd(p, U, f)) return;
+    float *e = (float *)(p + 0xF0), d = f[0] * e[0] + f[1] * e[1] + f[2] * e[2];
+    if (d > 0.3f && cin_fvotes < 200) cin_fvotes++; else if (d < -0.3f && cin_fvotes > -200) cin_fvotes--;
+}
+static void fp_cinema(DWORD p, const float *U, float *w) {
+    static float cf[3], cp[3]; static int cframe = -100;
+    float f[3], nk[3];
+    if (!fp_bone_world(p, 0x26abea81, nk)) return;                  /* m_neck2 */
+    if (!fp_shoulder_fwd(p, U, f)) return;
+    int flip = cin_fvotes < 0;
+    if (cin_fvotes > -20 && cin_fvotes < 20 && readable(p + 0xF0, 12)) { float *e = (float *)(p + 0xF0); flip = f[0] * e[0] + f[1] * e[1] + f[2] * e[2] < 0; }   /* not learnt yet */
+    if (flip) for (int i = 0; i < 3; i++) f[i] = -f[i];
+    int fresh = frame - cframe > 30; cframe = frame;
+    for (int i = 0; i < 3; i++) {
+        float pos = nk[i] + U[i] * fp_rise + f[i] * fp_neck_ahead;
+        cf[i] = fresh ? f[i] : cf[i] + (f[i] - cf[i]) * 0.15f;
+        cp[i] = fresh ? pos : cp[i] + (pos - cp[i]) * 0.3f;
+    }
+    float l = sqrtf_(cf[0] * cf[0] + cf[1] * cf[1] + cf[2] * cf[2]); if (l < 1e-3f) return;
+    float F[3] = { cf[0] / l, cf[1] / l, cf[2] / l }, L[3];
+    L[0] = U[1] * F[2] - U[2] * F[1]; L[1] = U[2] * F[0] - U[0] * F[2]; L[2] = U[0] * F[1] - U[1] * F[0];
+    if (cin_lflip) for (int i = 0; i < 3; i++) L[i] = -L[i];
+    for (int i = 0; i < 3; i++) { w[i] = L[i]; w[4 + i] = U[i]; w[8 + i] = F[i]; w[12 + i] = cp[i]; }
+    w[3] = w[7] = w[11] = 0; w[15] = 1;
+}
 static void fp_adjust(float *w) {
     DWORD p = get_player();
     if (!p || !readable(p, 0x110)) return;
-    float pos[3];
-    if (fp_mode == 2 && neck_ok && neck_pos(p, pos)) pos[1] += fp_rise;
-    else { float *q = (float *)(p + 0x100); pos[0] = q[0]; pos[1] = q[1] + fp_height; pos[2] = q[2]; }
-    float fx = w[8], fz = w[10], l = sqrtf_(fx * fx + fz * fz);
+    float pos[3], U[3], f[3], L[3];
+    player_up(U);
+    if (fp_mode == 2 && neck_ok && neck_pos(p, pos)) { for (int i = 0; i < 3; i++) pos[i] += U[i] * fp_rise; }
+    else {
+        float *q = (float *)(p + 0x100), pv[3];
+        for (int i = 0; i < 3; i++) pos[i] = q[i] + U[i] * fp_height;
+        /* cutscenes move the animated body away from the entity position: follow the pelvis bone sideways (in Isaac's
+         * floor plane; height stays fp_height). In normal play the pelvis sits over the origin, so this is ~0. */
+        if (fp_follow_body && fp_bone_world(p, 0x4387877b, pv)) {   /* m_pelvis */
+            float d[3], a; for (int i = 0; i < 3; i++) d[i] = pv[i] - q[i];
+            a = d[0] * U[0] + d[1] * U[1] + d[2] * U[2];
+            for (int i = 0; i < 3; i++) d[i] -= a * U[i];
+            /* cutscene: the animated body is far from the entity (6+ m seen) -> leave the game's own cutscene camera
+             * (head look still applied), Isaac fully visible, hands not driven (cinema). Hysteresis: in > 1 m, out < 0.4 m. */
+            float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if (cutscene_cam && dd > 1.0f && dd < 400.0f) cinema = 1; else if (!cutscene_cam || dd < 0.16f) cinema = 0;
+            if (cinema) { cinema_frame = frame; fp_cinema(p, U, w); return; }
+            if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 100.0f) {   /* ignore junk (>10 m); smoothed (~0.3 s) so animation sway doesn't jolt the view */
+                static float sd[3]; static int sd_frame = -100;
+                for (int i = 0; i < 3; i++) { sd[i] = frame - sd_frame > 30 ? d[i] : sd[i] + (d[i] - sd[i]) * 0.06f; pos[i] += sd[i]; }
+                sd_frame = frame; fp_dbg_pelvis = (int)(sqrtf_(sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2]) * 1000);
+            }
+        }
+    }
+    float d = w[8] * U[0] + w[9] * U[1] + w[10] * U[2];       /* camera forward, flattened onto Isaac's floor plane */
+    for (int i = 0; i < 3; i++) f[i] = w[8 + i] - d * U[i];
+    float l = sqrtf_(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
     if (l < 1e-3f) return;
-    fx /= l; fz /= l;
-    float lx = fz, lz = -fx;                                  /* horizontal side axis, sign matched to the game's row 0 */
-    if (lx * w[0] + lz * w[2] < 0) { lx = -lx; lz = -lz; }
-    w[0] = lx; w[1] = 0; w[2] = lz; w[3] = 0;
-    w[4] = 0;  w[5] = 1; w[6] = 0;  w[7] = 0;
-    w[8] = fx; w[9] = 0; w[10] = fz; w[11] = 0;
-    w[12] = pos[0] + fx * fp_fwd; w[13] = pos[1]; w[14] = pos[2] + fz * fp_fwd; w[15] = 1;
+    for (int i = 0; i < 3; i++) f[i] /= l;
+    L[0] = U[1] * f[2] - U[2] * f[1]; L[1] = U[2] * f[0] - U[0] * f[2]; L[2] = U[0] * f[1] - U[1] * f[0];   /* U x f (Y-up: (fz,0,-fx)) */
+    if (L[0] * w[0] + L[1] * w[1] + L[2] * w[2] < 0) { for (int i = 0; i < 3; i++) L[i] = -L[i]; cin_lflip = 1; } else cin_lflip = 0;   /* sign matched to the game's row 0 */
+    fp_cinema_learn(p, U);
+    /* never sit behind Isaac's head: when he leans forward (zero-G float pose, neck ~0.37 m ahead of the hips vs ~0.12
+     * walking) move the eyes forward to fp_neck_ahead in front of the neck. Walking: neck + 0.10 < fp_fwd, no change. */
+    float fwd = fp_fwd, nk[3];
+    if (fp_follow_body && fp_bone_world(p, 0x26abea81, nk)) {   /* m_neck2 */
+        float *q = (float *)(p + 0x100), a = 0;
+        for (int i = 0; i < 3; i++) a += (nk[i] - q[i]) * f[i];
+        static float sfwd; static int sf_frame = -100;
+        float want = (a < 3.0f && a + fp_neck_ahead > fp_fwd) ? a + fp_neck_ahead : fp_fwd;
+        sfwd = frame - sf_frame > 30 ? want : sfwd + (want - sfwd) * 0.06f; sf_frame = frame;
+        fwd = sfwd; fp_dbg_neck = (int)(a * 1000);
+    }
+    for (int i = 0; i < 3; i++) { w[i] = L[i]; w[4 + i] = U[i]; w[8 + i] = f[i]; w[12 + i] = pos[i] + f[i] * fwd; }
+    w[3] = w[7] = w[11] = 0; w[15] = 1;
 }

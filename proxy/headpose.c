@@ -17,6 +17,7 @@ static const unsigned char upd_pristine[6] = { 0x53, 0x8b, 0xdc, 0x83, 0xec, 0x0
 void *upd_tramp; DWORD hk_this;
 static DWORD post_thread;
 static int eye_frame = -10;   /* frame number when the main camera last got a per-eye pose */
+__declspec(dllimport) DWORD WINAPI GetTickCount(void); static int vr_recenter;
 static int head_status, head_test, head_calls, vr_flat, swap_eyes;
 
 /* Pose of the head relative to the game camera, in the camera's own axes (metres = engine units). */
@@ -58,9 +59,9 @@ static void pose_for_eye(int e);
 static int player_frame = -10, mono_why;
 static DWORD local_player; static float game_fwd_y;
 static float sqrtf_(float x);
-static float rig_dx, rig_dy, rig_dz, rig_roll; static int rig_mode = 2, rig_dump_req, rig_kept, rig_fa_model = 1; static DWORD rig_keep_h[64]; static int rig_keep_n = -1; static float rig_keep_r = 0.2f, rig_keep_tmax = 1.05f; static int arm_left_gun = 1, arm_left_on_gun; static int rig_err0, rig_err1, rig_dbg[7][3]; static int rig_mesh = 1, rig_mesh_n, rig_rel = -1, rig_ps_h = 993, rig_ps_s = 992; static int rig_status, rig_calls, rig_wrist = 1, rig_moved, rig_placed_n; static float rig_scale = 0.3f, rig_along = 0.15f, rig_out = 0.045f; static DWORD hp_obj; static int hp_found, hud_status, hud_drawn, hud_px, hud_py; static float arm_hand_up; static float hud_flipx = -1, hud_size = 1.0f; static int wrist_hud = 1; static float flat_size = 0.42f, arm_left_roll = 0, arm_left_yaw = 0, arm_left_pitch = 0; static int arm_left_abs = 1, arm_extent = 1, arm_fingers; static int left_ability, aim_held_frames, stasis_aim = 1, gun_have_calib; static int hps_on, arm_ik = 1, arm_calibrated, arm_ik_frames, arm_ik_why; static float arm_wrist_back = 0.07f, arm_pole[3] = { 0.5f, -1.0f, -0.3f }; static int gun_shows, arm_status, arm_kept, arm_dropped; static int left_frame = -10, left_presents, pair_bad, render_seq;   /* stereo pairing check (stereo.c / vrsubmit.c) */
+static float rig_dx, rig_dy, rig_dz, rig_roll; static int rig_mode = 2, rig_dump_req, rig_kept, rig_fa_model = 1; static DWORD rig_keep_h[64]; static int rig_keep_n = -1; static float rig_keep_r = 0.2f, rig_keep_tmax = 1.05f; static int arm_left_gun = 0, arm_left_on_gun; static int rig_err0, rig_err1, rig_dbg[7][3]; static int rig_mesh = 1, rig_mesh_n, rig_rel = -1, rig_ps_h = 993, rig_ps_s = 992; static int rig_status, rig_calls, rig_wrist = 1, rig_moved, rig_placed_n; static float rig_scale = 0.3f, rig_along = 0.15f, rig_out = 0.045f; static DWORD hp_obj; static int hp_found, hud_status, hud_drawn, hud_px, hud_py; static float arm_hand_up; static float hud_flipx = -1, hud_size = 1.0f; static int wrist_hud = 1; static float flat_size = 0.42f, arm_left_roll = 0, arm_left_yaw = 0, arm_left_pitch = 0; static int arm_left_abs = 1, arm_extent = 1, arm_fingers; static int left_ability, aim_held_frames, stasis_aim = 1, gun_have_calib; static int hps_on, arm_ik = 1, arm_calibrated, arm_ik_frames, arm_ik_why; static float arm_wrist_back = 0.07f, arm_pole[3] = { 0.5f, -1.0f, -0.3f }; static int gun_shows, arm_status, arm_kept, arm_dropped; static int left_frame = -10, left_presents, pair_bad, render_seq;   /* stereo pairing check (stereo.c / vrsubmit.c) */
 static int last_draws = 1 << 30, mono_draws, draws_min = 1 << 30, draws_max;   /* draw calls in the last scene render */
-static int menu_mode = 1, menu_open; static int menu_fix = 1, menu_block, menu_session = -100, menu_have_A, menu_mods, menu_pmode, menu_Pok[2] = { -100, -100 }; static float menu_P[2][16], menu_Pi[2][16], menu_A, menu_dist_max = 4.0f, menu_yaw = -80, menu_pitch, menu_face = 50, menu_dist = 1.5f, menu_hv[2], menu_hsign = -1;   /* RIG inventory / codex on screen (menu_ps / menu_last in ds3trace.c) */
+static int menu_mode = 1, menu_open; static int menu_fix = 1, menu_session = -100, menu_have_A, menu_mods, menu_pmode, menu_Pok[2] = { -100, -100 }; static float menu_P[2][16], menu_Pi[2][16], menu_A, menu_dist_max = 4.0f, menu_yaw = -80, menu_pitch, menu_face = 50, menu_dist = 1.5f, menu_hv[2], menu_hsign = -1;   /* RIG inventory / codex on screen (menu_ps / menu_last in ds3trace.c) */
 static int body_follow = 1, bf_frame = -10, bf_kvotes, bf_svotes, bf_fixed; static float body_follow_rate = 0.15f, bf_g, bf_pending, bf_cy_prev = 1000, bf_inj;   /* body follows head yaw */
 static void body_follow_pre(const float *gw); static void body_follow_post(void);
 static int head_move, hm_frame = -10; static float hm_cf[2], hm_cl[2], hm_vf[2], hm_vl[2];   /* head-relative movement bases (x,z) */
@@ -68,7 +69,7 @@ static int look_status, look_calls, look_driven, look_skip, pitch_votes, wpn_sta
 static DWORD camview_self, camview_idx;   /* CameraView object and camera index from the last main-camera update */
 static DWORD get_player_c(void) { return ((DWORD (__cdecl *)(int))0x00436170)(0); }
 static int probe_req, probe_call, fp_mode;   /* fp_mode: 0 off, 1 entity position + height, 2 neck bone */
-static void fp_adjust(float *w);
+static void fp_adjust(float *w); static int player_up(float *U); static int fp_bone_world(DWORD pl, DWORD hash, float *out); static float fp_neck_ahead = 0.10f; static int cutscene_cam = 1, cinema, cinema_frame = -100; static int hide_attached = 1, att_hid, gun_left_frames; static int auto_recenter = 1, auto_recenters, vr_ev_last, vr_ev_n; static int fp_dbg_pelvis, fp_dbg_neck, arm_why0; static int fp_follow_body = 1;
 static void player_probe(DWORD camview);
 static float base_world[16];          /* game's own camera->world for the main camera this frame */
 static int stereo_mode;               /* 1 = same-frame stereo (render twice), 0 = alternate eyes per frame */
@@ -115,7 +116,25 @@ static void cam_set_aim(void) {
  * +0x4BDC and +0x1008 (helmet? flashlight?) -> hide_body 1 = base only, 2 = full player hide. */
 static int hide_body, body_hidden_mode; static DWORD body_hidden_pl;
 static int readable(DWORD a, DWORD n);
+/* the player's two attached entities (player+0x4BDC, +0x1008; FUN_004367D0 hides them with the player) - test whether one
+ * is the helmet: vr.ini hide_attached bit 1 / bit 2 hides it in first person (vf 0x70 hide, 0x74 show) */
+static void attached_visibility(DWORD pl) {
+    static int shown_mask; static DWORD att_pl;
+    int want = (fp_mode && pl && frame - eye_frame <= 3 && !vr_flat && hide_body == 3) ? hide_attached : 0;
+    static const int offs[2] = { 0x4BDC, 0x1008 };
+    for (int k = 0; k < 2; k++) {
+        if (!pl || !readable(pl + offs[k], 4)) continue;
+        DWORD a = *(DWORD *)(pl + offs[k]);
+        if (!a || !readable(a - 0x10, 4)) continue;
+        DWORD o = a - 0x10, vt = *(DWORD *)o;
+        if (!vt || !readable(vt + 0x74, 4)) continue;
+        if (want & (1 << k)) { if (frame % 30 == 7 || !(shown_mask & (1 << k))) { ((void (__thiscall *)(void *))*(DWORD *)(vt + 0x70))((void *)o); shown_mask |= 1 << k; att_hid++; } }
+        else if (shown_mask & (1 << k)) { ((void (__thiscall *)(void *))*(DWORD *)(vt + 0x74))((void *)o); shown_mask &= ~(1 << k); }
+    }
+    att_pl = pl;
+}
 static void body_visibility(DWORD pl) {
+    attached_visibility(pl);
     int want = (fp_mode && pl && frame - eye_frame <= 3 && !vr_flat && hide_body <= 2) ? hide_body : 0;   /* VR camera live */
     if (body_hidden_pl && (body_hidden_pl != pl || want != body_hidden_mode)) {      /* undo */
         if (body_hidden_pl == pl && readable(pl + 0x16c, 4)) {
@@ -150,6 +169,8 @@ void __cdecl head_post(DWORD self, DWORD idx) {
     }
     if (vr_flat) return;
     body_follow_pre((float *)cam + 16);
+    /* gameplay resumes after loading / menus / pause (no camera update for 2 s): forward = where you look now */
+    { static int last_live = -1000; if (auto_recenter && frame - last_live > 120 && frame > 300) { vr_recenter = 1; auto_recenters++; } last_live = frame; }
     if (!vr_update_pose()) return;
     for (int i = 0; i < 16; i++) base_world[i] = ((float *)cam)[16 + i];
     float gw[16]; for (int i = 0; i < 16; i++) gw[i] = base_world[i];
@@ -158,8 +179,16 @@ void __cdecl head_post(DWORD self, DWORD idx) {
         float vf[3] = {0}, vl[3] = {0};
         for (int k = 0; k < 3; k++) for (int j = 0; j < 3; j++) { vl[j] += head_pose.r[0][k] * base_world[4 * k + j]; vf[j] += head_pose.r[2][k] * base_world[4 * k + j]; }
         float *in[4] = { gw + 8, gw + 0, vf, vl }, *out[4] = { hm_cf, hm_cl, hm_vf, hm_vl }; int ok = 1;
+        /* 2D coordinates in Isaac's floor plane (basis e1, e2 = e1 x U; with Y up that is plain x, z) */
+        float U[3], e1[3], e2[3]; player_up(U);
+        { float a = base_world[0] * U[0] + base_world[1] * U[1] + base_world[2] * U[2], l1;
+          for (int j = 0; j < 3; j++) e1[j] = base_world[j] - a * U[j];
+          l1 = sqrtf_(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]); if (l1 < 1e-3f) { e1[0] = 1; e1[1] = e1[2] = 0; l1 = 1; }
+          for (int j = 0; j < 3; j++) e1[j] /= l1;
+          if (U[1] > 0.999f) { e1[0] = 1; e1[1] = e1[2] = 0; }   /* normal gravity: exactly the old x, z behaviour */
+          e2[0] = e1[1] * U[2] - e1[2] * U[1]; e2[1] = e1[2] * U[0] - e1[0] * U[2]; e2[2] = e1[0] * U[1] - e1[1] * U[0]; }
         for (int i = 0; i < 4; i++) {
-            float x = in[i][0], z = in[i][2], l = sqrtf_(x * x + z * z);
+            float x = in[i][0] * e1[0] + in[i][1] * e1[1] + in[i][2] * e1[2], z = in[i][0] * e2[0] + in[i][1] * e2[1] + in[i][2] * e2[2], l = sqrtf_(x * x + z * z);
             if (l < 0.2f) { ok = 0; break; }
             out[i][0] = x / l; out[i][1] = z / l;
         }
@@ -246,6 +275,11 @@ static void read_ini(void) {
     ReadFile(f, buf, sizeof buf - 1, &got, 0); CloseHandle(f); buf[got] = 0;
     float v;
     if (ini_get(buf, "fp_height", &v)) fp_height = v;
+    if (ini_get(buf, "fp_follow_body", &v)) fp_follow_body = (int)v;
+    if (ini_get(buf, "fp_neck_ahead", &v)) fp_neck_ahead = v;
+    if (ini_get(buf, "cutscene_cam", &v)) cutscene_cam = (int)v;
+    if (ini_get(buf, "auto_recenter", &v)) auto_recenter = (int)v;
+    if (ini_get(buf, "hide_attached", &v)) hide_attached = (int)v;
     if (ini_get(buf, "fp_forward", &v)) fp_fwd = v;
     if (ini_get(buf, "fp_neck_rise", &v)) fp_rise = v;
     if (ini_get(buf, "aim_pitch", &v)) aim_pitch = v * 0.0174533f;

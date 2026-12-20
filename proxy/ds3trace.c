@@ -65,7 +65,8 @@ static void patch(void **vt, int slot, void *fn, void **orig) {
 
 /* ---- device hooks ---- */
 static int capturing, frame, nfile, nvs, nps, hist[256];
-static int menu_ps = 991, menu_last = -100;   /* last frame the RIG menu hologram shader was drawn */
+static int menu_ps = 991, menu_last = -100, menu_block;
+static int xin_btn_seen, xin_lx, xin_ly, xin_lt, xin_rt;   /* 2D testing: what the real pad sends (flat.txt) */   /* last frame the RIG menu hologram shader was drawn */
 static void *cur_vs, *cur_ps;
 
 static HRESULT (WINAPI *o_Present)(void *, void *, void *, void *, void *);
@@ -142,6 +143,22 @@ static HRESULT WINAPI h_SetVSConstF(void *d, UINT start, const float *v, UINT n)
         if (n > 4) hr = o_SetVSConstF(d, 4, v + 16, n - 4);
         return hr;
     }
+    /* full-screen icons / spinners (vs128, e.g. the "connecting" popup) carry their own orthographic screen matrix in
+     * c8..c11 (diagonal x, y, tiny z, w = 1) instead of the c0 overlay matrix: squeeze them into the same box.
+     * The RIG menu's vs128 icons (inside the ps991 block) use a perspective matrix and are left to menu3d.c. */
+    if (start == 8 && n >= 4 && n <= 16 && ui_size > 0 && ui_size < 1 && stereo_pass_now() >= 0 && !menu_block && shader_id(cur_vs) == 128 &&
+        v[0] != 0 && v[1] == 0 && v[2] == 0 && v[3] == 0 && v[4] == 0 && v[5] != 0 && v[6] == 0 && v[7] == 0 &&
+        v[8] == 0 && v[9] == 0 && v[11] == 0 && v[15] == 1) {
+        float m[64]; UINT k = n > 16 ? 16 : n;
+        for (UINT i = 0; i < k * 4; i++) m[i] = v[i];
+        float A = ui_bb_w && ui_bb_h ? (float)ui_bb_w / ui_bb_h : 16.0f / 9.0f, va = vr_aspect_now();
+        float kx = ui_size, ky = ui_size * (va > 0.1f ? va : 1) / A;
+        if (ky > 0.95f) { kx *= 0.95f / ky; ky = 0.95f; }
+        for (int r = 0; r < 4; r++) { m[4 * r] *= kx; m[4 * r + 1] *= ky; }
+        ui_scaled++;
+        if (capturing) P("UI-SCALED-ORTHO kx %d ky %d (x1000)\r\n", (int)(kx * 1000), (int)(ky * 1000));
+        return o_SetVSConstF(d, start, m, k);
+    }
     return o_SetVSConstF(d, start, v, n);
 }
 static HRESULT WINAPI h_SetPSConstF(void *d, UINT start, const float *v, UINT n) {
@@ -157,7 +174,9 @@ static HRESULT WINAPI h_DIP(void *d, int type, int base, UINT minv, UINT nv, UIN
         int ps = shader_id(cur_ps) - 100000;
         if (ps >= dbg_skip_lo && ps <= dbg_skip_hi && (!dbg_skip_verts || (UINT)dbg_skip_verts == nv)) { dbg_skipped++; return 0; }
     }
-    if (shader_id(cur_ps) - 100000 == menu_ps) menu_last = frame;
+    /* RIG menu open = its icon shader (ps359) drawn inside a hologram-panel block (ps991, then only vs237/128/89).
+     * ps991 alone also draws in-world holograms (e.g. the ship bridge in chapter 2), which froze walking. */
+    if (menu_block && shader_id(cur_ps) - 100000 == 359) menu_last = frame;
     if (nv == 42 || nv == 24) {
         float keep[32]; for (int i = 0; i < 16; i++) { keep[i] = vs_c4[i]; keep[16 + i] = vs_c8[i]; }
         if (rig_draw_fix(d, shader_id(cur_ps) - 100000, nv)) {
