@@ -80,6 +80,12 @@ static void vr_submit(void *dev) {
     int eye = st ? 1 : (cur_eye ^ swap_eyes);
     int stale = frame - eye_frame > 2 || (stereo_mode && !st);   /* stereo mode but no stereo render this frame -> screen */
     if (!st && (vr_flat || head_test || stale)) eye = 0;
+    /* short gaps in the stereo render (main-menu screen changes): keep showing the last stereo pair for up to
+     * stale_hold frames instead of dropping to the small floating screen for a moment. Not while paused. */
+    static int last_st = -100000;
+    if (st) last_st = frame;
+    int hold = !st && stale && !vr_flat && !head_test && !sub_fill && frame - last_st <= stale_hold && sub_have[0] && sub_have[1] && !game_paused();
+    if (hold) { stale_held++; goto submit; }
     void *bb = 0;
     if (((HRESULT (WINAPI *)(void *, UINT, UINT, int, void **))VFN(dev, 18))(dev, 0, 0, 0, &bb) < 0) return;
     if (frame % 30 == 5) sub_fill = exists("fill.on");
@@ -101,7 +107,10 @@ static void vr_submit(void *dev) {
     ((Rel_t)VFN(bb, 2))(bb);
     sub_have[eye] = 1;
     /* paused / menus: the game camera isn't updated, so there's no per-eye image this frame -> same image to both eyes */
-    int flat = !st && (vr_flat || head_test || stale || !sub_have[eye ^ 1]);
+    int flat;
+    flat = !st && (vr_flat || head_test || stale || !sub_have[eye ^ 1]);
+submit:
+    if (hold) { flat = 0; st = 1; }
     for (int e = 0; e < 2; e++) sub_transition(e, sub_layout[e], 6 /*TRANSFER_SRC_OPTIMAL*/);
     ((void (WINAPI *)(void *))VFN(sub_interop, 6))(sub_interop);       /* FlushRenderingCommands */
     ((void (WINAPI *)(void *))VFN(sub_interop, 7))(sub_interop);       /* LockSubmissionQueue */

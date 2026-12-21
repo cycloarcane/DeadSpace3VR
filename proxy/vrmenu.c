@@ -18,6 +18,16 @@ static int game_paused(void) {
     for (int i = 0; i < n; i++) { if (a[i] == 0x1a) pause = 1; if (a[i] >= 0x1b && a[i] <= 0x21) sub = 1; }
     return pause && !sub;          /* hidden while the game's own options screens are open */
 }
+/* any pause / options screen up (B must stay "back" there) */
+static int game_menu_screen(void) {
+    if (!readable(0x011D19D4, 4)) return 0;
+    DWORD m = *(DWORD *)0x011D19D4;
+    if (!m || !readable(m + 0x524, 0xC)) return 0;
+    DWORD arr = *(DWORD *)(m + 0x524); int n = *(int *)(m + 0x52C);
+    if (n <= 0 || n > 64 || !arr || !readable(arr, n * 4)) return 0;
+    for (int i = 0; i < n; i++) { int id = ((int *)arr)[i]; if (id >= 0x1a && id <= 0x21) return 1; }
+    return 0;
+}
 
 /* ---- vr.ini writer: replace the first "key = ..." line, else append ---- */
 static void ini_set(const char *key, const char *val) {
@@ -205,4 +215,65 @@ static void vrmenu_draw(void *dev) {
     }
     if (vrm_nv) { hud_submit(dev, bb, vrm_v, vrm_nv); vrm_drawn++; }
     ((Rel_t)VFN(bb, 2))(bb);
+}
+
+/* ---- in-game messages / tooltips anchored in the world ----
+ * They're drawn flat into each eye (ui_size box), so they'd stay glued to the view. Shift them against head rotation
+ * from an anchor direction (yaw in game space, pitch from the headset); the anchor is only dragged along once the head
+ * turns more than ui_anchor_yaw / ui_anchor_pitch away, so they stay where they appeared while you look at them. */
+static void ui_anchor_shift(float *dx, float *dy) {
+    static float ay, ap, sx, sy; static int f = -100, init;
+    *dx = *dy = 0;
+    if (f == frame) { *dx = sx; *dy = sy; return; }
+    f = frame; sx = sy = 0;
+    if (!ui_anchor || ui_ctx < 0 || ui_ctx > 1 || frame - hm_frame > 2 || !hmd_pose.bPoseIsValid || vr_fov < 0.1f) { init = 0; return; }   /* gameplay only (menus are their own 3D room) */
+    float hy = atan2f_(hm_vf[0], hm_vf[1]);
+    float fy = -hmd_pose.mDeviceToAbsoluteTracking.m[1][2]; if (fy > 1) fy = 1; if (fy < -1) fy = -1;
+    float hp = atan2f_(fy, sqrtf_(1 - fy * fy));
+    if (!init) { ay = hy; ap = hp; init = 1; }
+    float d = hy - ay; while (d > 3.14159265f) d -= 6.2831853f; while (d < -3.14159265f) d += 6.2831853f;
+    if (d > ui_anchor_yaw) { ay += d - ui_anchor_yaw; d = ui_anchor_yaw; } else if (d < -ui_anchor_yaw) { ay += d + ui_anchor_yaw; d = -ui_anchor_yaw; }
+    float e = hp - ap;
+    if (e > ui_anchor_pitch) { ap += e - ui_anchor_pitch; e = ui_anchor_pitch; } else if (e < -ui_anchor_pitch) { ap += e + ui_anchor_pitch; e = -ui_anchor_pitch; }
+    float tx = fsin_(vr_fov * 0.5f) / fcos_(vr_fov * 0.5f), ty = tx / (vr_aspect > 0.1f ? vr_aspect : 1);
+    sx = -ui_anchor * (fsin_(d) / fcos_(d)) / tx;
+    sy = -ui_anchor_ysign * (fsin_(e) / fcos_(e)) / ty;
+    *dx = sx; *dy = sy;
+}
+
+/* ---- corpse limit ----
+ * Enemy bodies (category 0 of the lifetime manager *0x11D1984: per category 0x18 bytes, count +0x1C, limit +0x20) are
+ * capped at 5 by default (EnemyLifetimeModifier entities set it per area via FUN_007A9960(cat, n); the oldest body is
+ * faded out with its loot). Kept raised to corpse_limit through the game's own setter, which resizes the queue. */
+static void corpse_tick(void) {
+    corpse_lim_g = corpse_limit;
+    if (frame % 30 != 17) return;
+    if (!readable(0x011D1984, 4)) return;
+    DWORD m = *(DWORD *)0x011D1984;
+    if (!m || !readable(m + 0x10, 0x18 * 3 + 0x14)) return;
+    int lim = *(int *)(m + 0x20), cnt = *(int *)(m + 0x1C);
+    corpse_dbg[0] = cnt; corpse_dbg[1] = lim;
+    if (lim < 0 || lim > 1000) return;
+    corpse_lim_g = corpse_limit;
+}
+
+/* Raise the corpse limit on the game's own thread: hook the setter FUN_007A9960(this=mgr, cat, n) and lift n for
+ * category 0 (enemy bodies) to corpse_lim_g. (Calling the setter from Present raced the level loader: heap crash.) */
+int corpse_lim_g, corpse_raised_g; DWORD corpse_ret_g = 0x007A9965;
+__attribute__((naked)) void corpse_hook(void) {
+    __asm__("cmpl $0, 4(%esp)\n\t" "jne 1f\n\t"
+            "movl _corpse_lim_g, %eax\n\t" "testl %eax, %eax\n\t" "jle 1f\n\t"
+            "cmpl %eax, 8(%esp)\n\t" "jge 1f\n\t"
+            "movl %eax, 8(%esp)\n\t" "incl _corpse_raised_g\n"
+            "1:\n\t" "pushl %ebp\n\t" "movl %esp, %ebp\n\t" "pushl $-1\n\t"
+            "jmp *_corpse_ret_g");
+}
+static void install_corpse_hook(void) {
+    unsigned char *t = (unsigned char *)0x007A9960; DWORD old;
+    static const unsigned char want[10] = { 0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0x28, 0x1a, 0xce, 0x00 };
+    for (int i = 0; i < 10; i++) if (t[i] != want[i]) { corpse_dbg[2] = -1; return; }
+    VirtualProtect(t, 5, 0x40, &old);
+    t[0] = 0xe9; *(DWORD *)(t + 1) = (DWORD)corpse_hook - (DWORD)(t + 5);
+    VirtualProtect(t, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), t, 5);
 }

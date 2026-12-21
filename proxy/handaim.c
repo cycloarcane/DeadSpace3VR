@@ -37,7 +37,7 @@ static int hand_elevation(float *elev, float *world) {
 
 static void __fastcall look_hook(void *self, void *edx_unused, float dt, float *yaw_deg, float *pitch_deg) {
     look_orig(self, dt, yaw_deg, pitch_deg);
-    look_calls++;
+    look_calls++; look_frame = frame;
     rig_place(rig_skel);
     /* body follows head: turn the game camera toward where the head looks (body_follow_pre keeps the view still) */
     bf_inj = 0;
@@ -285,6 +285,16 @@ static void __fastcall tkray_hook(void *self) {
     float save[16]; int sw = tk_swap_begin(save);
     tkray_orig(self);
     if (sw) tk_swap_end(save);
+    /* the ray starts at the player's aim origin (near the right shoulder / gun): with kinesis in the left hand, start it
+     * at the left hand instead, so a held object hangs in front of that hand and flies from there */
+    if (sw && tk_from_hand && readable((DWORD)self + 0x80, 0x20)) {
+        float ML[16];
+        if (left_aim_matrix(ML)) {
+            float *o = (float *)((DWORD)self + 0x80), *e = (float *)((DWORD)self + 0x90), d[3];
+            for (int j = 0; j < 3; j++) { d[j] = ML[12 + j] - o[j]; }
+            if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 4.0f) { for (int j = 0; j < 3; j++) { o[j] += d[j]; e[j] += d[j]; } tk_moved++; }
+        }
+    }
     /* hold distance = |end (+0x90) - origin (+0x80)|; origin = the player's aim origin (vf 0x288). Objects meant to be
        pulled all the way in (air tanks?) - tk_pull: anything held closer than this many metres goes onto the origin */
     DWORD t = (DWORD)self;

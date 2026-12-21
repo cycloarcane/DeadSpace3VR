@@ -120,6 +120,9 @@ static void dump_regs(const char *tag, UINT start, const float *v, UINT n) {
 /* stereo frames: the 2D overlay (messages, prompts, menus over the game) is drawn with a screen-space matrix in c0..c3
  * (clip = x*c0 + y*c1 + z*c2 + w*c3, e.g. [2,0,0,0][0,-2,0,0][0,0,1,0][-1,1,0,1]). Squeeze it into a centred box with
  * the backbuffer's aspect (the eye image spans vr_aspect, so unscaled it is stretched and fills the view). */
+static void ui_anchor_shift(float *dx, float *dy);
+static int spin_frame = -1000;
+static int screen_ps = 116, screen_hits; static float screen_scale = 1.0f, screen_dx, screen_dy, screen_dz;
 static float ui_size = 0.5f; static int ui_scaled, ui_bb_w, ui_bb_h, ui_skip_vs = 57;   /* vs57 = full-screen dimming layer (black 80%): left full size */
 static int stereo_pass_now(void);
 static float vr_aspect_now(void);
@@ -127,6 +130,15 @@ static float vs_c4[16], vs_c8[16];   /* shadow of VS c4..c7 (object world matrix
 static HRESULT WINAPI h_SetVSConstF(void *d, UINT start, const float *v, UINT n) {
     if (start < 256) hist[start]++;
     if (capturing) dump_regs("VSC", start, v, n);
+    /* skiff travel backdrop (movie quad, DrawPrimitive vs45/ps116, ~18 m out): sized for the game's camera, so its edges
+     * show in VR. Scale it about its origin and move it along its own axes: c0..c2 = object axes, c3 = origin (WVP rows). */
+    static float scr_m[64];
+    if (start == 0 && n >= 4 && n <= 16 && screen_ps > 0 && shader_id(cur_ps) - 100000 == screen_ps) {
+        for (UINT i = 0; i < n * 4; i++) scr_m[i] = v[i];
+        for (int j = 0; j < 4; j++) scr_m[12 + j] += screen_dx * v[j] + screen_dy * v[4 + j] + screen_dz * v[8 + j];
+        for (int i = 0; i < 12; i++) scr_m[i] *= screen_scale;
+        v = scr_m; screen_hits++;
+    }
     { static float mf[64]; if (menu_fix_const(start, v, n, mf)) { v = mf; if (capturing) { P("MENU-MOD vs%d eye %d ", shader_id(cur_vs), stereo_pass_now()); dump_regs("VSC'", start, v, n); } } }
     for (UINT r = 0; r < n; r++) { UINT c = start + r; if (c >= 4 && c < 8) for (int j = 0; j < 4; j++) vs_c4[(c - 4) * 4 + j] = v[r * 4 + j]; else if (c >= 8 && c < 12) for (int j = 0; j < 4; j++) vs_c8[(c - 8) * 4 + j] = v[r * 4 + j]; }
     if (start == 0 && n >= 4 && ui_size > 0 && ui_size < 1 && stereo_pass_now() >= 0 && shader_id(cur_vs) != ui_skip_vs &&
@@ -137,6 +149,7 @@ static HRESULT WINAPI h_SetVSConstF(void *d, UINT start, const float *v, UINT n)
         float kx = ui_size, ky = ui_size * (va > 0.1f ? va : 1) / A;
         if (ky > 0.95f) { kx *= 0.95f / ky; ky = 0.95f; }
         for (int r = 0; r < 4; r++) { m[4 * r] *= kx; m[4 * r + 1] *= ky; }
+        { float ax, ay; ui_anchor_shift(&ax, &ay); m[12] += ax; m[13] += ay; }   /* world-anchored, not head-locked */
         ui_scaled++;
         if (capturing) P("UI-SCALED kx %d ky %d (x1000)\r\n", (int)(kx * 1000), (int)(ky * 1000));
         HRESULT hr = o_SetVSConstF(d, 0, m, 4);
@@ -146,6 +159,7 @@ static HRESULT WINAPI h_SetVSConstF(void *d, UINT start, const float *v, UINT n)
     /* full-screen icons / spinners (vs128, e.g. the "connecting" popup) carry their own orthographic screen matrix in
      * c8..c11 (diagonal x, y, tiny z, w = 1) instead of the c0 overlay matrix: squeeze them into the same box.
      * The RIG menu's vs128 icons (inside the ps991 block) use a perspective matrix and are left to menu3d.c. */
+    if (start == 8 && n >= 4 && shader_id(cur_vs) == 128 && !menu_block && v[1] == 0 && v[4] == 0 && v[15] == 1) spin_frame = frame;   /* popup / spinner on screen */
     if (start == 8 && n >= 4 && n <= 16 && ui_size > 0 && ui_size < 1 && stereo_pass_now() >= 0 && !menu_block && shader_id(cur_vs) == 128 &&
         v[0] != 0 && v[1] == 0 && v[2] == 0 && v[3] == 0 && v[4] == 0 && v[5] != 0 && v[6] == 0 && v[7] == 0 &&
         v[8] == 0 && v[9] == 0 && v[11] == 0 && v[15] == 1) {
@@ -156,6 +170,7 @@ static HRESULT WINAPI h_SetVSConstF(void *d, UINT start, const float *v, UINT n)
         if (ky > 0.95f) { kx *= 0.95f / ky; ky = 0.95f; }
         for (int r = 0; r < 4; r++) { m[4 * r] *= kx; m[4 * r + 1] *= ky; }
         ui_scaled++;
+        { float ax, ay; ui_anchor_shift(&ax, &ay); m[12] += ax; m[13] += ay; }   /* same anchor as the overlay text */
         if (capturing) P("UI-SCALED-ORTHO kx %d ky %d (x1000)\r\n", (int)(kx * 1000), (int)(ky * 1000));
         return o_SetVSConstF(d, start, m, k);
     }
@@ -166,7 +181,7 @@ static HRESULT WINAPI h_SetPSConstF(void *d, UINT start, const float *v, UINT n)
     return o_SetPSConstF(d, start, v, n);
 }
 static int rig_draw_fix(void *d, int ps, UINT nv);
-static int draw_count, dbg_skip_lo = -1, dbg_skip_hi = -1, dbg_skip_verts, dbg_skipped;   /* debug: skip draws whose ps id is in [lo,hi] (and verts match) */
+static int fe_txt, fe_txt_prev, auto_snap, auto_left; static int fe_ctx = -9, fe_hide_copy = 1; static int draw_count, dbg_skip_lo = -1, dbg_skip_hi = -1, dbg_skip_verts, dbg_skipped;   /* debug: skip draws whose ps id is in [lo,hi] (and verts match) */
 static HRESULT WINAPI h_DIP(void *d, int type, int base, UINT minv, UINT nv, UINT si, UINT pc) {
     draw_count++;
     if (capturing) P("DIP vs%d ps%d type%d verts%u prims%u\r\n", shader_id(cur_vs), shader_id(cur_ps) - 100000, type, nv, pc);
@@ -190,6 +205,11 @@ static HRESULT WINAPI h_DIP(void *d, int type, int base, UINT minv, UINT nv, UIN
 static HRESULT WINAPI h_DP(void *d, int type, UINT sv, UINT pc) {
     draw_count++;
     if (capturing) P("DP vs%d ps%d type%d prims%u pass %d\r\n", shader_id(cur_vs), shader_id(cur_ps) - 100000, type, pc, stereo_pass_now());
+    if (shader_id(cur_ps) - 100000 == 131) fe_txt++;
+    /* main / pause menus: the monitor shows a flat copy of the whole frame while a sub-menu changes (ps112 quad) -
+     * seamless on a TV, a 2D "popup" in VR. Not drawn. */
+    if (fe_hide_copy && fe_ctx == 0xC && shader_id(cur_ps) - 100000 == 112) return 0;
+    if (dbg_skip_lo >= 0) { int ps = shader_id(cur_ps) - 100000; if (ps >= dbg_skip_lo && ps <= dbg_skip_hi) { dbg_skipped++; return 0; } }
     return o_DP(d, type, sv, pc);
 }
 static HRESULT WINAPI h_SetRT(void *d, DWORD i, void *s) { if (capturing) P("SetRT %u %08x\r\n", i, (DWORD)s); return o_SetRT(d, i, s); }
@@ -255,11 +275,12 @@ static void head_present(void);
 static void vr_submit(void *);
 static void thread_probe(void);
 static int stereo_swallow_present(void *);
-static int shot_req, snap_n, snap_req; static void wrist_hud_draw(void *, int); static void vrmenu_draw(void *); static void shot_save(void *, const char *); static void snap_pose(void); static int stereo_pass_now(void);
+static int shot_req, snap_n, snap_req; static void wrist_hud_draw(void *, int); static void vrmenu_draw(void *); static void corpse_tick(void); static void shot_save(void *, const char *); static void snap_pose(void); static int stereo_pass_now(void);
 static HRESULT WINAPI h_Present(void *d, void *a, void *b, void *c, void *e) {
     if (stereo_swallow_present(d)) return 0;
     if (stereo_pass_now() == 1) wrist_hud_draw(d, 1);
     vrmenu_draw(d);
+    if (stereo_pass_now() != 0) corpse_tick();
     if (shot_req) {
         char nm[64];
         if (shot_req == 2) { wsprintfA(nm, "trace\\snap%02d_%c.bmp", snap_n, stereo_pass_now() == 1 ? 'R' : 'M'); snap_pose(); }
@@ -268,6 +289,17 @@ static HRESULT WINAPI h_Present(void *d, void *a, void *b, void *c, void *e) {
     }
     if (capturing) { P("Present frame %d\r\n", frame); flush(); CloseHandle(out); out = 0; capturing = 0; }
     frame++;
+    /* debug (auto_snap = N): when the main-menu text (ps131) appears or vanishes, snapshot + trace the next frames */
+    if (auto_snap > 0 && fe_ctx == 0xC && stereo_pass_now() != 0) {
+        if ((fe_txt > 0) != (fe_txt_prev > 0) && auto_left <= 0) auto_left = 6;
+        fe_txt_prev = fe_txt;
+        if (auto_left > 0 && !shot_req && !capturing) {
+            auto_left--; auto_snap--; snap_req = 1;
+            char name[64]; wsprintfA(name, "trace\\auto_%d.txt", snap_n + 1);
+            out = create(name); if (out != (HANDLE)-1) { capturing = 1; P("frame %d auto fe_txt %d\r\n", frame, fe_txt); }
+        }
+    }
+    if (stereo_pass_now() != 0) fe_txt = 0;
     if (frame % 30 == 0 && exists("trace.now")) {
         char name[64]; del("trace.now");
         wsprintfA(name, "trace\\frame_%d.txt", nfile++);
@@ -579,6 +611,7 @@ __declspec(dllexport) void *WINAPI Direct3DCreate9(DWORD v) {
     if (d3d) { char p[300]; path(p, "trace"); CreateDirectoryA(p, 0); crash_install(); patch(*(void ***)d3d, 16, h_CreateDevice, (void **)&o_CreateDevice);
         if (!cam_status) install_cam_probe();
         if (!head_status) install_head_hook();
+        /* corpse hook disabled: raising the limit corrupts the heap */
         if (!render_status) install_render_hook(); if (!look_status) install_look_hook(); if (!wpn_status) install_wpn_hook(); if (!stasis_status) install_stasis_hook(); if (!tk_status) install_tk_hooks(); if (!rig_status) install_rig_hook(); }
     return d3d;
 }

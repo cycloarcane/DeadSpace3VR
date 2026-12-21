@@ -106,11 +106,11 @@ If DS3VR made Dead Space 3 scarier for you and you'd like to say thanks, you can
 | Right grip | Raise the weapon |
 | Right trigger | Fire (melee with the weapon lowered) |
 | A | Action / pick up. Mash it when a necromorph grabs you |
-| B | Back, quick heal |
+| B | Secondary fire / stomp (back in menus). Quick heal: left grip on your right chest |
 | X | Reload |
 | Y | Tap: RIG. Hold: stasis recharge |
-| Left grip | Kinesis (right trigger throws) |
-| Left trigger | Stasis |
+| Left trigger | Kinesis (right trigger throws) |
+| Left grip | Stasis |
 | Left stick | Move. Click: crouch, hold: run |
 | Right stick | Turn. Click: stomp. Hold click: locator. Hold click + tilt: weapon select |
 | Both stick clicks | Tap: pause. Hold 1 s: recenter |
@@ -141,6 +141,10 @@ Everything lives in `vr.ini` next to the game, with a comment on each line. The 
 | `stand_eye` | your real standing eye height from the floor in metres; set it from the VR settings panel |
 | `seat_neck` | Skiff and turrets: 0 = standing height, 1 = Isaac's head, 2 = the game's own camera position |
 | `game_cam_ctx` | Control modes that keep the game's own camera (hex ids; default 8 = upgrade bench, f = hacking station) |
+| `menu_fwd` | Main menus: metres to move the view toward the screens (they dim with distance) |
+| `menu_hide_copy` | 0 = show the flat screen copy the game puts on the menu monitor during sub-menu changes |
+| `alt_on_b` | 0 = B is back / quick heal in play too |
+| `swap_kinesis` | 0 = left grip kinesis and left trigger stasis (the old layout) |
 | `kin_yaw` | 1 = while you hold kinesis, Isaac turns toward your left hand so targets follow it left / right |
 | `body_follow` | 0 = Isaac only turns with the right stick (then hold both stick clicks to recenter) |
 | `arm_left_gun` | 0 = left hand follows its controller, 1 = on the gun while aiming, 2 = always on the gun |

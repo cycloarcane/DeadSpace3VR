@@ -51,7 +51,7 @@ static void rot_axis(const float *u, float t, float *R) {
 static int menu_fix_const(UINT start, const float *v, UINT n, float *out) {
     if (!menu_fix || !menu_block || !fp_mode || n > 16 || frame - menu_last > 8) return 0;   /* only while the RIG menu is confirmed open */
     int vs = shader_id(cur_vs);
-    int reg = vs == 237 ? 4 : vs == 128 ? 8 : vs == 89 ? 0 : -1;
+    int reg = vs == 237 ? 4 : vs == 128 ? 8 : vs == 89 ? 0 : (vs == 236 && menu_frame3d) ? 8 : -1;   /* vs236/ps990: the hologram's frame mesh, WVP in c8 */
     if (reg < 0 || start > (UINT)reg || start + n < (UINT)reg + 4) return 0;
     int eye = stereo_pass_now(); if (eye < 0) eye = 0;
     const float *M = v + 4 * (reg - start);
@@ -116,4 +116,4 @@ static int menu_fix_const(UINT start, const float *v, UINT n, float *out) {
     return 1;
 }
 static void menu_on_ps(int ps) { if (ps == menu_ps) menu_block = 1; }
-static void menu_on_vs(int vs) { if (vs != 237 && vs != 128 && vs != 89) menu_block = 0; }
+static void menu_on_vs(int vs) { if (vs != 237 && vs != 128 && vs != 89 && !(vs == 236 && menu_frame3d)) menu_block = 0; }

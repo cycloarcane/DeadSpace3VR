@@ -69,7 +69,7 @@ static int look_status, look_calls, look_driven, look_skip, pitch_votes, wpn_sta
 static DWORD camview_self, camview_idx;   /* CameraView object and camera index from the last main-camera update */
 static DWORD get_player_c(void) { return ((DWORD (__cdecl *)(int))0x00436170)(0); }
 static int probe_req, probe_call, fp_mode;   /* fp_mode: 0 off, 1 entity position + height, 2 neck bone */
-static int scr_dbg[5], vrm_drawn, play_mode, vrm_open, vrm_sel, vrm_toggle, seat_neck = 1, seat_on = -100, fp_dbg_nkh; static float stand_eye, seat_fwd, seat_up, kin_yaw_rate = 0.4f; static int kin_yaw = 1, kin_yaw_now, kin_yaw_frames; static int game_paused(void); static void vrmenu_draw(void *dev);
+static int scr_dbg[5], vrm_drawn, play_mode, vrm_open, vrm_sel, vrm_toggle, seat_neck = 1, seat_on = -100, fp_dbg_nkh; static float seat_lean = 0.05f; static float stand_eye, seat_fwd, seat_up, kin_yaw_rate = 0.4f; static int kin_yaw = 1, kin_yaw_now, kin_yaw_frames, tk_from_hand = 1, tk_moved, tk_release = 1, tk_releases, swap_kinesis = 1, look_stall = 0, look_frame, look_stalls, alt_on_b = 1, corpse_limit = 0, stale_hold = 75, stale_held; static float menu_fwd = 0.35f; static int menu_frame3d = 1; static DWORD pad_seen; static float ui_anchor = 1, ui_anchor_ysign = 1, ui_anchor_yaw = 0.6f, ui_anchor_pitch = 0.45f; static DWORD btn_seen[2]; static int menu_btn_seen, chord_pause, pause_any = 1; static unsigned long long pause_mask = 1; static int game_paused(void); static int game_menu_screen(void); static void vrmenu_draw(void *dev); static void corpse_tick(void); static int corpse_dbg[3]; extern int corpse_lim_g, corpse_raised_g; static void install_corpse_hook(void);
 static void gun_fix_early(void); static void fp_adjust(float *w); static int player_up(float *U); static int fp_bone_world(DWORD pl, DWORD hash, float *out); static int tk_len, tk_len_frame = -100, tk_len_minf = -1000, tk_pulled; static float tk_len_min = 99, tk_pull, tk_pull_k; static int ft_avg, ft_max, ft_wait, ft_slow; static int unlock_fps = 1, force_windowed = 1; static int hud_face = 1; static float hud3_lift = 0.03f, hud3_along = 0.4f; static int rig_face = 1, rig_flip, rig_bone_n, rig3_dbg[4], rig3_v[3], rig3_mid[3], rig3_a[3];
 static int left_kin, ui_ctx = -9, bench_cam = 1, bench_frame = -100; static DWORD gcam_ctx[16] = { 8, 0xF }; static int gcam_n = 2;
 #define UI_CAM (frame - bench_frame <= 2)   /* at a bench: the game's own bench camera, Isaac whole */
@@ -180,6 +180,9 @@ void __cdecl head_post(DWORD self, DWORD idx) {
     for (int i = 0; i < 16; i++) base_world[i] = ((float *)cam)[16 + i];
     float gw[16]; for (int i = 0; i < 16; i++) gw[i] = base_world[i];
     if (fp_mode) fp_adjust(base_world);
+    /* front-end menus (ctx 0xC): the monitors dim with camera distance, so sit closer to them (menu_fwd metres along view) */
+    fe_ctx = ui_ctx;
+    if (ui_ctx == 0xC && menu_fwd != 0) for (int j = 0; j < 3; j++) base_world[12 + j] += menu_fwd * base_world[8 + j];
     {   /* horizontal bases for head-relative movement: game camera (left = row 0, forward = row 2) and the tracked view */
         float vf[3] = {0}, vl[3] = {0};
         for (int k = 0; k < 3; k++) for (int j = 0; j < 3; j++) { vl[j] += head_pose.r[0][k] * base_world[4 * k + j]; vf[j] += head_pose.r[2][k] * base_world[4 * k + j]; }
@@ -287,7 +290,31 @@ static void read_ini(void) {
     if (ini_get(buf, "seat_neck", &v)) seat_neck = (int)v;
     if (ini_get(buf, "seat_fwd", &v)) seat_fwd = v;
     if (ini_get(buf, "seat_up", &v)) seat_up = v;
+    if (ini_get(buf, "seat_lean", &v)) seat_lean = v;
     if (ini_get(buf, "kin_yaw", &v)) kin_yaw = (int)v;
+    if (ini_get(buf, "tk_from_hand", &v)) tk_from_hand = (int)v;
+    if (ini_get(buf, "tk_release", &v)) tk_release = (int)v;
+    if (ini_get(buf, "swap_kinesis", &v)) swap_kinesis = (int)v;
+    if (ini_get(buf, "look_stall", &v)) look_stall = (int)v;
+    if (ini_get(buf, "alt_on_b", &v)) alt_on_b = (int)v;
+    if (ini_get(buf, "corpse_limit", &v)) corpse_limit = (int)v;
+    if (ini_get(buf, "stale_hold", &v)) stale_hold = (int)v;
+    if (ini_get(buf, "menu_fwd", &v)) menu_fwd = v;
+    if (ini_get(buf, "menu_frame3d", &v)) menu_frame3d = (int)v;
+    if (ini_get(buf, "menu_hide_copy", &v)) fe_hide_copy = (int)v;
+    { static float last_as = -1; if (ini_get(buf, "auto_snap", &v) && v != last_as) { last_as = v; auto_snap = (int)v; } }
+    if (ini_get(buf, "ui_anchor", &v)) ui_anchor = v;
+    if (ini_get(buf, "ui_anchor_ysign", &v)) ui_anchor_ysign = v;
+    if (ini_get(buf, "ui_anchor_yaw", &v)) ui_anchor_yaw = v;
+    if (ini_get(buf, "ui_anchor_pitch", &v)) ui_anchor_pitch = v;
+    if (ini_get(buf, "screen_ps", &v)) screen_ps = (int)v;
+    if (ini_get(buf, "screen_scale", &v)) screen_scale = v;
+    if (ini_get(buf, "screen_dx", &v)) screen_dx = v;
+    if (ini_get(buf, "screen_dy", &v)) screen_dy = v;
+    if (ini_get(buf, "screen_dz", &v)) screen_dz = v;
+    if (ini_get(buf, "chord_pause", &v)) chord_pause = (int)v;
+    if (ini_get(buf, "pause_any", &v)) pause_any = (int)v;
+    { DWORD pm[1]; if (ini_hexlist(buf, "pause_mask", pm, 1) == 1) pause_mask = pm[0]; }
     if (ini_get(buf, "kin_yaw_rate", &v)) kin_yaw_rate = v;
     if (ini_get(buf, "unlock_fps", &v)) unlock_fps = (int)v;
     if (ini_get(buf, "force_windowed", &v)) force_windowed = (int)v;

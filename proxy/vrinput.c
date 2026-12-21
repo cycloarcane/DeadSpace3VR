@@ -5,7 +5,7 @@
  *
  * Mapping (DS3 gamepad layout):
  *   right grip = aim (LT), right trigger = fire/melee (RT), A = action/pick up, B = back/quick heal (B)
- *   left grip = kinesis (LT+B; RT throws), left trigger = stasis (LT+Y), X = reload (X)
+ *   left trigger = kinesis (LT+B; RT throws), left grip = stasis (LT+Y), X = reload (X)  [swap_kinesis 0: the other way round]
  *   Y: tap = inventory/RIG (Back), hold 0.4 s = stasis recharge (Y)
  *   left stick click: tap = crouch (L3), hold = run (LB)
  *   right stick click: tap = stomp / alt fire (RB), hold = locator (R3), hold + tilt = d-pad (weapon select)
@@ -46,7 +46,7 @@ static int menu_dir, menu_lg, menu_rg, lb_pulse; static DWORD menu_rep;
 static int vrm_input(const int *ok, const VRControllerState_t *s, uint64_t lp, uint64_t rp, DWORD now);
 static float dz(float v) { float a = v < 0 ? -v : v; if (a < 0.15f) return 0; return (v < 0 ? -1 : 1) * (a - 0.15f) / 0.85f; }
 
-static int grip_held, grip_zone, zone_prev, heal_pulse; static DWORD zone_t0;
+static int grip_held, grip_zone, zone_prev, heal_pulse; static DWORD zone_t0, lt_drop_t;
 /* left controller position relative to the head, in the head's yaw frame (OpenVR: x right, y up, -z forward) */
 static int body_zone(void) {
     if (!left_valid || !hmd_pose.bPoseIsValid) return 0;
@@ -84,14 +84,24 @@ static int vr_pad(XPad *p) {
     uint64_t lp = ok[0] ? s[0].ulButtonPressed : 0, rp = ok[1] ? s[1].ulButtonPressed : 0;
     WORD_ b = 0; int kin = 0;
     int lc = (lp & B_STICK) != 0, rc = (rp & B_STICK) != 0;
+    btn_seen[0] |= (DWORD)lp | (DWORD)(lp >> 32) << 16; btn_seen[1] |= (DWORD)rp | (DWORD)(rp >> 32) << 16;
+    /* left controller menu button (any left button the mapping doesn't use: system / menu): tap = pause, hold 1 s =
+     * recenter. Once it has been seen, the two-stick press is left to WiVRn (it opens the WiVRn window). */
+    { uint64_t used = B_MENU | B_GRIP | B_A | B_STICK | (1ull << 33) | (1ull << 34) | (1ull << 0 & ~pause_mask);
+      int md = ((lp & pause_mask) != 0) || ((lp & ~used & 0xffffffffffull) != 0 && pause_any);
+      static int m_held, m_recentered; static DWORD m_t0;
+      if (md) { menu_btn_seen = 1; if (!m_held) { m_t0 = now; m_recentered = 0; } if (!m_recentered && now - m_t0 > 1000) { m_recentered = 1; vr_recenter = 1; } }
+      if (!md && m_held && !m_recentered) start_pulse = 6;
+      m_held = md; }
 
     /* both stick clicks: tap = Start (pause, sent on release), hold 1 s = recenter the view.
        Suppresses the single-click actions of that press. */
+    int chord_acts = !menu_btn_seen || chord_pause;   /* once the menu button works, both sticks belong to WiVRn */
     if (lc && rc) {
         if (!chord) { chord = 1; chord_t0 = now; chord_recentered = 0; }
-        if (!chord_recentered && now - chord_t0 > 1000) { chord_recentered = 1; vr_recenter = 1; }
+        if (chord_acts && !chord_recentered && now - chord_t0 > 1000) { chord_recentered = 1; vr_recenter = 1; }
     }
-    if (chord && !(lc && rc) && !chord_done) { chord_done = 1; if (!chord_recentered) start_pulse = 6; }
+    if (chord && !(lc && rc) && !chord_done) { chord_done = 1; if (chord_acts && !chord_recentered) start_pulse = 6; }
     if (lc && !lc_held) lc_t0 = now;
     if (!lc && lc_held) { if (!chord && now - lc_t0 < 300) { if (game_paused()) vrm_toggle = 1; else l3_pulse = 6; } }   /* paused: VR settings panel */
     if (rc && !rc_held) rc_t0 = now;
@@ -104,7 +114,12 @@ static int vr_pad(XPad *p) {
 
     /* menu mode: the RIG inventory / codex hologram is on screen (its panel shader was drawn in the last few frames).
      * Sticks = d-pad (repeat while held), grips = LB / RB (tabs), triggers = LT / RT, A / B as usual, Y tap = close. */
-    menu_open = menu_mode && frame - menu_last <= 8;
+    /* the icons vanish for a few frames while tabs switch: also trust the game's inventory / objectives / sub-menu
+     * input contexts, so the held grip doesn't turn back into aim (which closes the menu) mid-switch */
+    menu_open = menu_mode && (frame - menu_last <= 8 || ui_ctx == 4 || ui_ctx == 6 || ui_ctx == 0xA);
+    static int grip_latch[2];   /* a grip pressed in the menu stays a menu grip until it's let go */
+    if (menu_open) { grip_latch[0] |= ok[0] && s[0].rAxis[2].x > 0.6f; grip_latch[1] |= ok[1] && s[1].rAxis[2].x > 0.6f; }
+    for (int h = 0; h < 2; h++) if (!ok[h] || s[h].rAxis[2].x < 0.3f) grip_latch[h] = 0;
     if (menu_open) {
         int dir = 0;
         for (int h = 0; h < 2; h++) {
@@ -149,18 +164,29 @@ static int vr_pad(XPad *p) {
         int gz = body_zone(), grip = s[0].rAxis[2].x > 0.6f;
         if (gz != zone_prev) { if (gz && ctl_idx[0] != 0xffffffff) vrsys->TriggerHapticPulse(ctl_idx[0], 0, 1500); zone_prev = gz; }
         if (grip && !grip_held) { grip_zone = gz; zone_t0 = now; if (gz == 1) back_pulse = 6; else if (gz == 2) heal_pulse = 6; }
+        /* letting go of kinesis while still aiming with the right grip: the game keeps holding the object as long as aim
+         * (LT) is held, so drop aim for a moment to release it, then the right grip's aim resumes */
         if (!grip) grip_zone = 0;
         grip_held = grip;
         if (grip_zone == 3 && now - zone_t0 < 1500) b |= 0x8000;      /* stasis recharge: Y held */
         /* kinesis / stasis: aim with the left hand. The game aims them along the gun, so the gun is moved to the left
          * hand while they aim. stasis_aim 2: for stasis only around the shot (from a half-pulled trigger until 8 frames
          * after it fires), so the gun stays in the right hand the rest of the time. Kinesis stays continuous. */
-        { static int st_down, st_press = -1000; float lt = s[0].rAxis[1].x;
+        /* swap_kinesis 1: left trigger = kinesis, left grip = stasis (the body-zone gestures stay on the grip) */
+        float gax = (grip_zone || grip_latch[0]) ? 0 : s[0].rAxis[2].x, tax = s[0].rAxis[1].x;
+        float kax = swap_kinesis ? tax : gax, sax = swap_kinesis ? gax : tax;
+        int kin_on = kax > 0.6f;
+        { static int kin_prev;
+          /* letting go of kinesis while still aiming with the right grip: the game keeps holding the object as long as
+           * aim (LT) is held, so drop aim for a moment to release it, then the right grip's aim resumes */
+          if (!kin_on && kin_prev && tk_release && frame - tk_len_frame <= 3) { lt_drop_t = now + 150; tk_releases++; }
+          kin_prev = kin_on; }
+        { static int st_down, st_press = -1000; float lt = sax;
           if (lt > 0.6f) { if (!st_down) st_press = frame; st_down = 1; } else st_down = 0;
           int st_aim = stasis_aim >= 3 ? 0 : stasis_aim >= 2 ? (lt > 0.35f && (!st_down || frame - st_press < 8)) : lt > 0.6f;
-          left_ability = (grip && !grip_zone) || st_aim; left_kin = grip && !grip_zone; }
-        if (grip && !grip_zone) { kin = 1; b |= 0x2000; }   /* left grip -> kinesis */
-        if (s[0].rAxis[1].x > 0.6f) { kin = 1; b |= 0x8000; }   /* left trigger -> stasis */
+          left_ability = kin_on || st_aim; left_kin = kin_on; }
+        if (kin_on) { kin = 1; b |= 0x2000; }             /* kinesis: LT + B */
+        if (sax > 0.6f) { kin = 1; b |= 0x8000; }         /* stasis: LT + Y */
         if (lp & B_A) b |= 0x4000;                          /* X -> X */
         /* Y: tap = Back (inventory/RIG), hold 0.4 s = Y (stasis recharge) */
         int yd = (lp & B_MENU) != 0;
@@ -179,11 +205,14 @@ static int vr_pad(XPad *p) {
         } else { p->sRX = axis_to_short(rx); p->sRY = axis_to_short(ry); }
         if (rc && !chord && !rc_used && now - rc_t0 >= 400) b |= 0x0080;   /* right click held (no tilt) -> R3 (locator) */
         p->bRT = trig_to_byte(s[1].rAxis[1].x);             /* right trigger -> RT (fire) */
-        p->bLT = trig_to_byte(s[1].rAxis[2].x);             /* right grip -> LT (aim), as in DS2PCVR */
+        p->bLT = grip_latch[1] ? 0 : trig_to_byte(s[1].rAxis[2].x);   /* right grip -> LT (aim), as in DS2PCVR */
         aim_held_frames = s[1].rAxis[2].x > 0.6f ? aim_held_frames + 1 : 0;
         if (kin) p->bLT = 255;
+        if ((int)(lt_drop_t - now) > 0) p->bLT = 0;
         if (rp & B_A) b |= 0x1000;                          /* A -> A */
-        if (rp & B_MENU) b |= 0x2000;                       /* B -> B */
+        /* B: in play = secondary fire / stomp (RB), so the right stick click isn't needed for it; menus etc. = B (back).
+         * Quick heal stays on the right-chest gesture. alt_on_b 0 = B is B everywhere */
+        if (rp & B_MENU) b |= (alt_on_b && ui_ctx >= 0 && ui_ctx <= 1 && !game_menu_screen()) ? 0x0200 : 0x2000;
     }
 pulses:
     if (lb_pulse > 0) { lb_pulse--; b |= 0x0100; }
@@ -193,7 +222,7 @@ pulses:
     if (rb_pulse > 0) { rb_pulse--; b |= 0x0200; }
     if (back_pulse > 0) { back_pulse--; b |= 0x0020; }
     if (heal_pulse > 0) { heal_pulse--; b |= 0x2000; }
-    p->wButtons = b;
+    p->wButtons = b; pad_seen |= b;
     return 1;
 }
 

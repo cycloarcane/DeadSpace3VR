@@ -191,7 +191,19 @@ static int input_ctx(void) {
 }
 static void fp_adjust(float *w) {
     ui_ctx = input_ctx();
-    if (bench_cam) for (int i = 0; i < gcam_n; i++) if ((DWORD)ui_ctx == gcam_ctx[i]) { bench_frame = frame; return; }   /* bench, hacking...: keep the game's own camera (game_cam_ctx) */
+    {   /* log control-mode changes (trace/ctx_log.txt) to find scenes that need the game's camera */
+        static int last = -100;
+        if (ui_ctx != last) {
+            char p[300], line[96]; path(p, "trace\\ctx_log.txt");
+            HANDLE f = CreateFileA(p, 4 /* FILE_APPEND_DATA */, 1, 0, 4 /* OPEN_ALWAYS */, 0x80, 0);
+            if (f != (HANDLE)-1) { DWORD w; int l = wsprintfA(line, "frame %d ctx %x -> %x pelvis %d\r\n", frame, last, ui_ctx, fp_dbg_raw); WriteFile(f, line, l, &w, 0); CloseHandle(f); }
+            last = ui_ctx;
+        }
+    }
+    if (bench_cam) for (int i = 0; i < gcam_n; i++) if ((DWORD)ui_ctx == gcam_ctx[i]) { bench_frame = frame; return; }
+    /* scripted moments (the game stops updating the player's look, e.g. finding the scavenger bot): look_stall 2 = the
+     * game's own camera (third person, like the benches); 1 = first-person cutscene view (below) */
+    if (look_stall == 2 && ui_ctx >= 0 && ui_ctx <= 1 && look_frame > 0 && frame - look_frame > 15 && !game_paused()) { look_stalls++; bench_frame = frame; return; }   /* bench, hacking...: keep the game's own camera (game_cam_ctx) */
     DWORD p = get_player();
     if (!p || !readable(p, 0x110)) return;
     float pos[3], U[3], f[3], L[3];
@@ -211,7 +223,11 @@ static void fp_adjust(float *w) {
              * (head look still applied), Isaac fully visible, hands not driven (cinema). Hysteresis: in > 1 m, out < 0.4 m. */
             float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
             fp_dbg_raw = (int)(sqrtf_(dd) * 1000);   /* zero-G flight stretches the body ~1-1.5 m from the entity: not a cutscene */
-            if (cutscene_cam && dd > cutscene_in * cutscene_in && dd < 400.0f) cinema = 1; else if (!cutscene_cam || dd < cutscene_out * cutscene_out) cinema = 0;
+            /* scripted moments that barely move Isaac (finding the scavenger bot): the game stops calling the player's look
+             * update while a script drives the camera -> same first-person cutscene view, facing where his body faces */
+            int stall = look_stall == 1 && ui_ctx >= 0 && ui_ctx <= 1 && look_frame > 0 && frame - look_frame > 15 && !game_paused();
+            if (stall) look_stalls++;
+            if (cutscene_cam && ((dd > cutscene_in * cutscene_in && dd < 400.0f) || stall)) cinema = 1; else if (!cutscene_cam || (dd < cutscene_out * cutscene_out && !stall)) cinema = 0;
             if (cinema) { cinema_frame = frame; fp_cinema(p, U, w); return; }
             if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 100.0f) {   /* ignore junk (>10 m); smoothed (~0.3 s) so animation sway doesn't jolt the view */
                 static float sd[3]; static int sd_frame = -100;
