@@ -88,6 +88,7 @@ static void hud_rect(void *dev, void *bb, long *r0, DWORD col, int bw, int bh) {
 }
 
 /* eye 0/1: called just before that pass's backbuffer is copied / presented */
+static int hud3d_draw(void *dev, int eye, float hf, float sf, float af, int show_air);
 static void wrist_hud_draw(void *dev, int eye) {
     hud_status = 0;
     if (!wrist_hud || hide_body != 3 || !left_valid || frame - arm_lw_frame > 2) { hud_status = 1; return; }
@@ -115,6 +116,23 @@ static void wrist_hud_draw(void *dev, int eye) {
      * half-circle beside it (DS3 manual: full bar = healthy, red below a quarter; stasis arc blue when full) */
     float hf = mx > 0 ? h / mx : 0, sf = smx > 0 ? s / smx : 0;
     if (hf < 0) hf = 0; if (hf > 1) hf = 1; if (sf < 0) sf = 0; if (sf > 1) sf = 1;
+    if (wrist_hud == 2) {   /* 3D RIG-style meter on the forearm */
+        float af3 = 1; int air3 = 0;
+        if (local_player && readable(local_player + 0x4C78, 4)) {
+            static float am3, ap3; static int ac3 = -1000;
+            float a = *(float *)(local_player + 0x4C78);
+            if (a >= 0 && a < 100000.0f) {
+                if (a > am3) am3 = a;
+                if (a != ap3) { ac3 = frame; ap3 = a; }
+                air_dbg = (int)(a * 100); air_dbg_max = (int)(am3 * 100);
+                if (am3 > 0 && (a < am3 * 0.999f || frame - ac3 < 180)) { air3 = 1; af3 = a / am3; }
+            }
+        }
+        ((Rel_t)VFN(bb, 2))(bb);
+        hud_status = hud3d_draw(dev, eye, hf, sf, af3, air3) ? 5 : 6;
+        if (hud_status == 5) hud_drawn++;
+        return;
+    }
     float u1 = hud_size * ppm;                                   /* pixels per metre, scaled */
     DWORD hc = hf > 0.5f ? 0xff3cdc78 : hf > 0.25f ? 0xffe8c030 : 0xffe83a2a;
     const int NS = 10;
@@ -207,7 +225,15 @@ static int rig_draw_fix3(void *d, int ps, UINT nv) {
     if (be < 0) return 0;
     rig3_dbg[0] = (int)(sqrtf_(best) * 1000); rig3_dbg[1] = be; rig3_dbg[2] = stereo_pass_now();
     if (best > 1.5f * 1.5f) return 0;    /* not near Isaac: leave it */
-    if (frame != A_frame) { for (int j = 0; j < 3; j++) A[j] = W[be][12 + j]; A_frame = frame; }
+    /* the meters' object origin is Isaac's feet (the mesh sits ~1.2 m up in object space): anchor on the RIG's
+       exo-spine bones instead (animated, saved before the collapse; model -> world) */
+    if (frame != A_frame) {
+        float Am[3] = { 0, 0, 0 };
+        if (rig_skel) { for (int k = 0; k < 6; k++) for (int j = 0; j < 3; j++) Am[j] += arm_save[rig_sl[k]][12 + j] / 6; }
+        else Am[1] = 1.2f;
+        v3mul(Am, Rp, A); for (int j = 0; j < 3; j++) A[j] += Tp[j];
+        A_frame = frame;
+    }
     /* frames in world: back (up = Isaac up, normal = Isaac's back = -forward), forearm (IK, model -> world) */
     float Fa[3][3], Fb[3][3];
     for (int j = 0; j < 3; j++) { Fa[0][j] = Rp[1][j]; Fa[1][j] = -Rp[2][j]; }
@@ -235,6 +261,7 @@ static int rig_draw_fix3(void *d, int ps, UINT nv) {
     m4mul(W[be], X, Wn);
     m4mul(Wn, eye_view_g[be], N8);
     m4mul(N8, P, N8 + 16);
+    for (int j = 0; j < 3; j++) { rig3_v[j] = (int)(N8[12 + j] * 1000); rig3_mid[j] = (int)((Wn[12 + j] - Mid[j]) * 1000); rig3_a[j] = (int)((A[j] - Tp[j]) * 1000); }
     o_SetVSConstF(d, 4, N8, 8);
     rig_mesh_n++; rig3_dbg[3]++;
     return 1;
@@ -334,3 +361,130 @@ static int rig_draw_fix(void *d, int ps, UINT nv) {
     rig_mesh_n++;
     return 1;
 }
+
+/* ---- 3D RIG-style meter (wrist_hud 2): original geometry, styled after the suit's spine meter ----
+ * A dark housing on top of the left forearm with a segmented health column along the arm, a stasis arc at the elbow
+ * end and an air strip beside it in vacuum. Boxes in a forearm frame (along wrist -> elbow, "up" turned about the
+ * forearm toward the eye), projected on the CPU exactly as the flat gauges were, drawn as pre-transformed triangles
+ * (fixed function, no depth) inside a captured/applied state block, so the game's state is untouched. */
+typedef struct { float x, y, z, rhw; DWORD c; } HudV;
+static HudV hud_v[2400]; static int hud_nv;
+static void *hud_sb;
+
+static DWORD hud_shade(DWORD c, float k) {
+    if (k < 0) k = 0; if (k > 1) k = 1;
+    DWORD r = (DWORD)(((c >> 16) & 255) * k), g = (DWORD)(((c >> 8) & 255) * k), b = (DWORD)((c & 255) * k);
+    return 0xff000000 | r << 16 | g << 8 | b;
+}
+typedef struct { float o[3], a[3], b[3], n[3], pe[3]; const float *V; float tx, ty; int bw, bh; } HudFrame;
+static int hud_proj(const HudFrame *F, const float *p, HudV *v) {
+    const float *V = F->V;
+    float vx = p[0] * V[0] + p[1] * V[4] + p[2] * V[8] + V[12];
+    float vy = p[0] * V[1] + p[1] * V[5] + p[2] * V[9] + V[13];
+    float vz = p[0] * V[2] + p[1] * V[6] + p[2] * V[10] + V[14];
+    if (vz < 0.05f) return 0;
+    float u = hud_flipx * vx / (vz * F->tx), w = vy / (vz * F->ty);
+    v->x = (u + 1) * 0.5f * F->bw; v->y = (1 - w) * 0.5f * F->bh; v->z = 0.5f; v->rhw = 1 / vz;
+    return 1;
+}
+/* box centred at local (x, y, z) (along, across, up; metres, scaled by hud_size) with half sizes (hx, hy, hz) */
+static void hud_box(const HudFrame *F, float x, float y, float z, float hx, float hy, float hz, DWORD col) {
+    float s = hud_size, c[3], ax[3][3];
+    for (int j = 0; j < 3; j++) { c[j] = F->o[j] + (F->a[j] * x + F->b[j] * y + F->n[j] * z) * s; ax[0][j] = F->a[j] * hx * s; ax[1][j] = F->b[j] * hy * s; ax[2][j] = F->n[j] * hz * s; }
+    for (int f = 0; f < 6; f++) {
+        int k = f >> 1; float sg = (f & 1) ? -1.0f : 1.0f;
+        int k1 = (k + 1) % 3, k2 = (k + 2) % 3;
+        float fc[3], N[3], ev[3];
+        for (int j = 0; j < 3; j++) { fc[j] = c[j] + sg * ax[k][j]; N[j] = sg * (k == 0 ? F->a[j] : k == 1 ? F->b[j] : F->n[j]); ev[j] = F->pe[j] - fc[j]; }
+        if (N[0] * ev[0] + N[1] * ev[1] + N[2] * ev[2] <= 0) continue;          /* back face */
+        float lit = 0.42f + 0.58f * (N[0] * F->n[0] + N[1] * F->n[1] + N[2] * F->n[2]) + 0.08f * (N[0] * F->a[0] + N[1] * F->a[1] + N[2] * F->a[2]);
+        DWORD fcol = hud_shade(col, lit);
+        float q[4][3]; static const float cs[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
+        HudV pv[4]; int ok = 1;
+        for (int i = 0; i < 4; i++) { for (int j = 0; j < 3; j++) q[i][j] = fc[j] + cs[i][0] * ax[k1][j] + cs[i][1] * ax[k2][j]; if (!hud_proj(F, q[i], &pv[i])) ok = 0; pv[i].c = fcol; }
+        if (!ok || hud_nv + 6 > 2400) continue;
+        static const int tri[6] = { 0, 1, 2, 0, 2, 3 };
+        for (int i = 0; i < 6; i++) hud_v[hud_nv++] = pv[tri[i]];
+    }
+}
+/* draw pre-transformed XYZRHW|DIFFUSE triangles into the backbuffer bb, the device state saved / restored around it */
+static int hud_submit(void *dev, void *bb, const HudV *v, int nv) {
+    if (!hud_sb) ((HRESULT (WINAPI *)(void *, int, void **))VFN(dev, 59))(dev, 1 /* D3DSBT_ALL */, &hud_sb);
+    if (!hud_sb) return 0;
+    ((HRESULT (WINAPI *)(void *))VFN(hud_sb, 4))(hud_sb);                                    /* Capture */
+    void *rt0 = 0; ((HRESULT (WINAPI *)(void *, DWORD, void **))VFN(dev, 38))(dev, 0, &rt0);
+    o_SetRT(dev, 0, bb);
+    int scene = o_BeginScene(dev) >= 0;
+    typedef HRESULT (WINAPI *SRS)(void *, int, DWORD); typedef HRESULT (WINAPI *STSS)(void *, DWORD, int, DWORD);
+    SRS rs = (SRS)VFN(dev, 57); STSS tss = (STSS)VFN(dev, 67);
+    rs(dev, 7, 0); rs(dev, 14, 0); rs(dev, 27, 0); rs(dev, 15, 0); rs(dev, 22, 1); rs(dev, 8, 3); rs(dev, 52, 0);
+    rs(dev, 174, 0); rs(dev, 168, 0xF); rs(dev, 194, 0); rs(dev, 28, 0); rs(dev, 137, 0);
+    ((HRESULT (WINAPI *)(void *, DWORD, void *))VFN(dev, 65))(dev, 0, 0);
+    tss(dev, 0, 1, 2); tss(dev, 0, 2, 0); tss(dev, 0, 4, 2); tss(dev, 0, 5, 0); tss(dev, 1, 1, 1); tss(dev, 1, 4, 1);
+    o_SetVS(dev, 0); o_SetPS(dev, 0);
+    ((HRESULT (WINAPI *)(void *, DWORD))VFN(dev, 89))(dev, 0x44 /* XYZRHW | DIFFUSE */);
+    for (int i = 0; i < nv; i += 12000) {
+        int n = nv - i < 12000 ? nv - i : 12000;
+        ((HRESULT (WINAPI *)(void *, int, UINT, const void *, UINT))VFN(dev, 83))(dev, 4 /* TRIANGLELIST */, n / 3, v + i, sizeof(HudV));
+    }
+    if (scene) o_EndScene(dev);
+    if (rt0) { o_SetRT(dev, 0, rt0); ((Rel_t)VFN(rt0, 2))(rt0); }
+    ((HRESULT (WINAPI *)(void *))VFN(hud_sb, 5))(hud_sb);                                    /* Apply */
+    return 1;
+}
+static int hud3d_draw(void *dev, int eye, float hf, float sf, float af, int show_air) {
+    HudFrame F; float Vi[16];
+    F.V = eye_view_g[eye];
+    if (!m4inv_affine(F.V, Vi)) return 0;
+    for (int j = 0; j < 3; j++) { F.pe[j] = Vi[12 + j]; F.a[j] = arm_le_w[j] - arm_lw_w[j]; }
+    if (v3norm(F.a) < 0.05f) return 0;
+    float P0[3], te[3];
+    for (int j = 0; j < 3; j++) { P0[j] = arm_lw_w[j] + (arm_le_w[j] - arm_lw_w[j]) * hud3_along; te[j] = F.pe[j] - P0[j]; }
+    /* "up" of the meter: hud_face 1 = the back of the left wrist (controller -x, like a watch), 2 = controller +x,
+       3 = controller up, 0 = always turned toward the eye */
+    float nn[3];
+    if (hud_face >= 1 && hud_face <= 3 && left_valid) {
+        float N[3][3], PL[3]; ctl_world(&left_pose, N, PL);
+        for (int j = 0; j < 3; j++) nn[j] = hud_face == 1 ? -N[0][j] : hud_face == 2 ? N[0][j] : N[1][j];
+    } else for (int j = 0; j < 3; j++) nn[j] = te[j];
+    float d = v3dot(nn, F.a);
+    for (int j = 0; j < 3; j++) F.n[j] = nn[j] - d * F.a[j];
+    if (v3norm(F.n) < 1e-3f) return 0;
+    F.b[0] = F.n[1] * F.a[2] - F.n[2] * F.a[1]; F.b[1] = F.n[2] * F.a[0] - F.n[0] * F.a[2]; F.b[2] = F.n[0] * F.a[1] - F.n[1] * F.a[0];
+    for (int j = 0; j < 3; j++) F.o[j] = P0[j] + F.n[j] * hud3_lift;
+    F.tx = fsin_(vr_fov * 0.5f) / fcos_(vr_fov * 0.5f); F.ty = F.tx / (vr_aspect > 0.1f ? vr_aspect : 1);
+    void *bb = 0; DWORD dsc[8] = { 0 };
+    if (((HRESULT (WINAPI *)(void *, UINT, UINT, int, void **))VFN(dev, 18))(dev, 0, 0, 0, &bb) < 0 || !bb) return 0;
+    ((HRESULT (WINAPI *)(void *, DWORD *))VFN(bb, 12))(bb, dsc);
+    F.bw = dsc[6]; F.bh = dsc[7];
+    if (!F.bw || !F.bh) { ((Rel_t)VFN(bb, 2))(bb); return 0; }
+    /* geometry: housing, plate, health column (10 segments), stasis arc (9 blocks), air strip */
+    hud_nv = 0;
+    hud_box(&F, 0, 0, 0.005f, 0.074f, 0.022f, 0.005f, 0xff0a0c0f);                 /* base block, 1 cm thick */
+    hud_box(&F, 0, 0, 0.0125f, 0.070f, 0.018f, 0.0025f, 0xff2a3138);               /* top plate */
+    hud_box(&F, 0, 0.0195f, 0.0125f, 0.066f, 0.0015f, 0.0045f, 0xff3a434c);          /* side rails */
+    hud_box(&F, 0, -0.0195f, 0.0125f, 0.066f, 0.0015f, 0.0045f, 0xff3a434c);
+    hud_box(&F, -0.016f, 0, 0.0155f, 0.048f, 0.011f, 0.0008f, 0xff0c0f12);         /* recess under the column */
+    DWORD hc = hf > 0.5f ? 0xff3ce0a0 : hf > 0.25f ? 0xffe8c030 : 0xffe83a2a;
+    const int NS = 10; int lit = (int)(hf * NS + 0.999f); if (hf <= 0) lit = 0;
+    for (int i = 0; i < NS; i++) {
+        float x = -0.060f + i * 0.0092f + 0.0037f;
+        hud_box(&F, x, 0, 0.019f, 0.0037f, 0.0085f, i < lit ? 0.003f : 0.0015f, i < lit ? hc : 0xff20262c);
+    }
+    DWORD sc = sf > 0.5f ? 0xff38b4ff : sf > 0.2f ? 0xff2a78c8 : 0xff6a3ad0;
+    const int ND = 9; int slit = (int)(sf * ND + 0.5f);
+    for (int i = 0; i < ND; i++) {
+        float t = -1.5708f + 3.14159f * i / (ND - 1);
+        hud_box(&F, 0.046f + fcos_(t) * 0.0145f, fsin_(t) * 0.0145f, 0.018f, 0.0026f, 0.0026f, i < slit ? 0.003f : 0.0015f, i < slit ? sc : 0xff20262c);
+    }
+    if (show_air) {
+        if (af < 0) af = 0; if (af > 1) af = 1;
+        hud_box(&F, -0.016f, -0.027f, 0.004f, 0.050f, 0.003f, 0.0015f, 0xff07080a);
+        if (af > 0.01f) hud_box(&F, -0.066f + 0.050f * af, -0.027f, 0.0058f, 0.050f * af, 0.0022f, 0.0012f, af > 0.25f ? 0xffe8f0f4 : 0xffe83a2a);
+    }
+    if (!hud_nv) { ((Rel_t)VFN(bb, 2))(bb); return 0; }
+    if (!hud_submit(dev, bb, hud_v, hud_nv)) { ((Rel_t)VFN(bb, 2))(bb); return 0; }
+    ((Rel_t)VFN(bb, 2))(bb);
+    return 1;
+}
+

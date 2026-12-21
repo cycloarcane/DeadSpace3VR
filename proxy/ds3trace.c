@@ -255,10 +255,11 @@ static void head_present(void);
 static void vr_submit(void *);
 static void thread_probe(void);
 static int stereo_swallow_present(void *);
-static int shot_req, snap_n, snap_req; static void wrist_hud_draw(void *, int); static void shot_save(void *, const char *); static void snap_pose(void); static int stereo_pass_now(void);
+static int shot_req, snap_n, snap_req; static void wrist_hud_draw(void *, int); static void vrmenu_draw(void *); static void shot_save(void *, const char *); static void snap_pose(void); static int stereo_pass_now(void);
 static HRESULT WINAPI h_Present(void *d, void *a, void *b, void *c, void *e) {
     if (stereo_swallow_present(d)) return 0;
     if (stereo_pass_now() == 1) wrist_hud_draw(d, 1);
+    vrmenu_draw(d);
     if (shot_req) {
         char nm[64];
         if (shot_req == 2) { wsprintfA(nm, "trace\\snap%02d_%c.bmp", snap_n, stereo_pass_now() == 1 ? 'R' : 'M'); snap_pose(); }
@@ -380,6 +381,7 @@ static void cam_present(void) {
 #include "stereo.c"
 #include "handaim.c"
 #include "menu3d.c"
+#include "vrmenu.c"
 static int stereo_pass_now(void) { return stereo_pass; }
 static float vr_aspect_now(void) { return vr_aspect; }
 
@@ -516,10 +518,20 @@ static void thread_probe(void) {
     flush(); CloseHandle(out); out = keep;
 }
 
+/* D3DPRESENT_PARAMETERS (dwords): 0/1 backbuffer w/h, 8 Windowed, 12 FullScreen_RefreshRateInHz, 13 PresentationInterval.
+ * The headset paces the frames (WaitGetPoses), so the monitor shouldn't: unlock_fps presents immediately (no vsync),
+ * force_windowed runs borderless windowed so the resolution isn't tied to a monitor mode and its refresh rate. */
+static void pp_adjust(DWORD *pp) {
+    read_ini();
+    if (!pp) return;
+    if (force_windowed) { pp[8] = 1; pp[12] = 0; }
+    if (unlock_fps) pp[13] = 0x80000000;   /* D3DPRESENT_INTERVAL_IMMEDIATE */
+}
 static HRESULT (WINAPI *o_Reset)(void *, DWORD *);
 static int reset_count; static HRESULT reset_last;
 static HRESULT WINAPI h_Reset(void *d, DWORD *pp) {
     sub_release();
+    pp_adjust(pp);
     HRESULT r = o_Reset(d, pp);
     reset_count++; reset_last = r;
     if (r >= 0) { ui_bb_w = pp[0]; ui_bb_h = pp[1]; }
@@ -530,6 +542,7 @@ static HRESULT WINAPI h_Reset(void *d, DWORD *pp) {
 
 static HRESULT (WINAPI *o_CreateDevice)(void *, UINT, int, void *, DWORD, DWORD *, void **);
 static HRESULT WINAPI h_CreateDevice(void *self, UINT ad, int type, void *wnd, DWORD flags, DWORD *pp, void **dev) {
+    pp_adjust(pp);
     HRESULT r = o_CreateDevice(self, ad, type, wnd, flags, pp, dev);
     if (r >= 0) { ui_bb_w = pp[0]; ui_bb_h = pp[1]; }
     HANDLE f = create("trace\\device.txt");

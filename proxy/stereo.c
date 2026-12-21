@@ -45,6 +45,7 @@ static void __cdecl render_hook(int p) {
 static int stereo_swallow_present(void *dev) {
     if (stereo_pass != 0) return 0;
     wrist_hud_draw(dev, 0);
+    vrmenu_draw(dev);
     if (shot_req) { char nm[64]; if (shot_req == 2) wsprintfA(nm, "trace\\snap%02d_L.bmp", snap_n); else wsprintfA(nm, "trace\\shot_L.bmp"); shot_save(dev, nm); }
     void *bb = 0;
     if (((HRESULT (WINAPI *)(void *, UINT, UINT, int, void **))VFN(dev, 18))(dev, 0, 0, 0, &bb) >= 0) {

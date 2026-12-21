@@ -31,6 +31,10 @@ your arm. Works with SteamVR on Windows, and on Linux through Proton with SteamV
   person follows Isaac's own up, so forward stays forward.
 - **Cutscenes in first person** from Isaac's eyes, with the game animating his hands.
 - **Inventory and database in front of you,** navigable with the sticks and grips (see Controls).
+- **VR settings in the pause menu:** pause, then click the left stick to choose seated or standing play, Isaac's eye
+  height, walk direction, where kinesis and stasis aim from, and the wrist meter style. Saved to `vr.ini`.
+- **Skiff and turrets:** your eyes sit at Isaac's head while he's seated.
+- **Hacking stations** use the game's own hacking camera, like the benches.
 - **Menus and loading screens** on a floating screen; in-game messages and popups scaled to stay readable.
 - **Live tuning:** `vr.ini` is re-read every second, so changes apply without restarting.
 
@@ -87,6 +91,9 @@ For a Quest without SteamVR: install WiVRn and xrizer, make xrizer the OpenVR ru
 the headset **before** launching the game. If the game starts but the headset stays black, the WiVRn session
 went stale: `systemctl --user restart wivrn`, reconnect, relaunch.
 
+If walls and other fine textures look smeared, that's the video stream, not the game: raise the bitrate and
+resolution in the WiVRn app's settings on the headset, and use 5 GHz Wi-Fi close to the router or a PC hotspot.
+
 ## Support
 
 If DS3VR made Dead Space 3 scarier for you and you'd like to say thanks, you can
@@ -107,6 +114,7 @@ If DS3VR made Dead Space 3 scarier for you and you'd like to say thanks, you can
 | Left stick | Move. Click: crouch, hold: run |
 | Right stick | Turn. Click: stomp. Hold click: locator. Hold click + tilt: weapon select |
 | Both stick clicks | Tap: pause. Hold 1 s: recenter |
+| Left stick click (while paused) | Open / close the VR settings panel |
 
 While the inventory or database is open: either stick moves between items, left / right grip switch tabs,
 A selects, B or a tap of Y closes it.
@@ -129,6 +137,11 @@ Everything lives in `vr.ini` next to the game, with a comment on each line. The 
 | `stasis_aim` | 3 = kinesis and stasis aim with the left hand, 0 = they follow the gun's laser |
 | `head_move` | 1 = the left stick moves where you look, 0 = where Isaac faces |
 | `bench_cam` | 0 = stay in first person at upgrade benches |
+| `play_mode` | 0 = seated (recentre sets the eye height), 1 = standing (your real height against `stand_eye`) |
+| `stand_eye` | your real standing eye height from the floor in metres; set it from the VR settings panel |
+| `seat_neck` | Skiff and turrets: 0 = standing height, 1 = Isaac's head, 2 = the game's own camera position |
+| `game_cam_ctx` | Control modes that keep the game's own camera (hex ids; default 8 = upgrade bench, f = hacking station) |
+| `kin_yaw` | 1 = while you hold kinesis, Isaac turns toward your left hand so targets follow it left / right |
 | `body_follow` | 0 = Isaac only turns with the right stick (then hold both stick clicks to recenter) |
 | `arm_left_gun` | 0 = left hand follows its controller, 1 = on the gun while aiming, 2 = always on the gun |
 | `auto_recenter` | 0 = only recenter with both stick clicks |

@@ -43,6 +43,7 @@ static int lc_held, rc_held, rc_used, chord, l3_pulse, r3_pulse, start_pulse, ch
 static DWORD chord_t0, lc_t0, rc_t0, y_t0; static int y_held, back_pulse, rb_pulse;
 static int menu_dir, menu_lg, menu_rg, lb_pulse; static DWORD menu_rep;
 
+static int vrm_input(const int *ok, const VRControllerState_t *s, uint64_t lp, uint64_t rp, DWORD now);
 static float dz(float v) { float a = v < 0 ? -v : v; if (a < 0.15f) return 0; return (v < 0 ? -1 : 1) * (a - 0.15f) / 0.85f; }
 
 static int grip_held, grip_zone, zone_prev, heal_pulse; static DWORD zone_t0;
@@ -92,12 +93,14 @@ static int vr_pad(XPad *p) {
     }
     if (chord && !(lc && rc) && !chord_done) { chord_done = 1; if (!chord_recentered) start_pulse = 6; }
     if (lc && !lc_held) lc_t0 = now;
-    if (!lc && lc_held) { if (!chord && now - lc_t0 < 300) l3_pulse = 6; }
+    if (!lc && lc_held) { if (!chord && now - lc_t0 < 300) { if (game_paused()) vrm_toggle = 1; else l3_pulse = 6; } }   /* paused: VR settings panel */
     if (rc && !rc_held) rc_t0 = now;
     if (!rc && rc_held) { if (!chord && !rc_used && now - rc_t0 < 400) rb_pulse = 6; }
     if (!lc && !rc) { chord = 0; chord_done = 0; }
     if (rc && !rc_held) rc_used = 0;
     lc_held = lc; rc_held = rc;
+
+    if (vrm_input(ok, s, lp, rp, now)) { b = 0; aim_held_frames = 0; left_ability = 0; left_kin = 0; goto pulses; }
 
     /* menu mode: the RIG inventory / codex hologram is on screen (its panel shader was drawn in the last few frames).
      * Sticks = d-pad (repeat while held), grips = LB / RB (tabs), triggers = LT / RT, A / B as usual, Y tap = close. */

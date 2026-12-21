@@ -17,7 +17,7 @@ static const unsigned char upd_pristine[6] = { 0x53, 0x8b, 0xdc, 0x83, 0xec, 0x0
 void *upd_tramp; DWORD hk_this;
 static DWORD post_thread;
 static int eye_frame = -10;   /* frame number when the main camera last got a per-eye pose */
-__declspec(dllimport) DWORD WINAPI GetTickCount(void); static int vr_recenter;
+__declspec(dllimport) DWORD WINAPI GetTickCount(void); __declspec(dllimport) int WINAPI QueryPerformanceCounter(long long *); __declspec(dllimport) int WINAPI QueryPerformanceFrequency(long long *); static int vr_recenter;
 static int head_status, head_test, head_calls, vr_flat, swap_eyes;
 
 /* Pose of the head relative to the game camera, in the camera's own axes (metres = engine units). */
@@ -69,8 +69,9 @@ static int look_status, look_calls, look_driven, look_skip, pitch_votes, wpn_sta
 static DWORD camview_self, camview_idx;   /* CameraView object and camera index from the last main-camera update */
 static DWORD get_player_c(void) { return ((DWORD (__cdecl *)(int))0x00436170)(0); }
 static int probe_req, probe_call, fp_mode;   /* fp_mode: 0 off, 1 entity position + height, 2 neck bone */
-static void gun_fix_early(void); static void fp_adjust(float *w); static int player_up(float *U); static int fp_bone_world(DWORD pl, DWORD hash, float *out); static int rig_face = 1, rig_flip, rig_bone_n, rig3_dbg[4];
-static int left_kin, ui_ctx = -9, bench_cam = 1, bench_frame = -100;
+static int scr_dbg[5], vrm_drawn, play_mode, vrm_open, vrm_sel, vrm_toggle, seat_neck = 1, seat_on = -100, fp_dbg_nkh; static float stand_eye, seat_fwd, seat_up, kin_yaw_rate = 0.4f; static int kin_yaw = 1, kin_yaw_now, kin_yaw_frames; static int game_paused(void); static void vrmenu_draw(void *dev);
+static void gun_fix_early(void); static void fp_adjust(float *w); static int player_up(float *U); static int fp_bone_world(DWORD pl, DWORD hash, float *out); static int tk_len, tk_len_frame = -100, tk_len_minf = -1000, tk_pulled; static float tk_len_min = 99, tk_pull, tk_pull_k; static int ft_avg, ft_max, ft_wait, ft_slow; static int unlock_fps = 1, force_windowed = 1; static int hud_face = 1; static float hud3_lift = 0.03f, hud3_along = 0.4f; static int rig_face = 1, rig_flip, rig_bone_n, rig3_dbg[4], rig3_v[3], rig3_mid[3], rig3_a[3];
+static int left_kin, ui_ctx = -9, bench_cam = 1, bench_frame = -100; static DWORD gcam_ctx[16] = { 8, 0xF }; static int gcam_n = 2;
 #define UI_CAM (frame - bench_frame <= 2)   /* at a bench: the game's own bench camera, Isaac whole */
 static DWORD wpn_obj; static int tk_status, tk_redirected, stasis_status, stasis_calls, stasis_redirected, air_dbg, air_dbg_max; static float fp_neck_ahead = 0.10f; static int cutscene_cam = 1, cinema, cinema_frame = -100, fp_dbg_raw; static float cutscene_in = 3.0f, cutscene_out = 1.0f; static int hide_attached = 1, att_hid, gun_left_frames; static int auto_recenter = 1, auto_recenters, vr_ev_last, vr_ev_n; static int fp_dbg_pelvis, fp_dbg_neck, arm_why0; static int fp_follow_body = 1;
 static void player_probe(DWORD camview);
@@ -279,10 +280,22 @@ static void read_ini(void) {
     ReadFile(f, buf, sizeof buf - 1, &got, 0); CloseHandle(f); buf[got] = 0;
     float v;
     if (ini_get(buf, "fp_height", &v)) fp_height = v;
+    if (ini_get(buf, "tk_pull", &v)) tk_pull = v;
+    if (ini_get(buf, "tk_pull_k", &v)) tk_pull_k = v;
+    if (ini_get(buf, "play_mode", &v)) play_mode = (int)v;
+    if (ini_get(buf, "stand_eye", &v)) stand_eye = v;
+    if (ini_get(buf, "seat_neck", &v)) seat_neck = (int)v;
+    if (ini_get(buf, "seat_fwd", &v)) seat_fwd = v;
+    if (ini_get(buf, "seat_up", &v)) seat_up = v;
+    if (ini_get(buf, "kin_yaw", &v)) kin_yaw = (int)v;
+    if (ini_get(buf, "kin_yaw_rate", &v)) kin_yaw_rate = v;
+    if (ini_get(buf, "unlock_fps", &v)) unlock_fps = (int)v;
+    if (ini_get(buf, "force_windowed", &v)) force_windowed = (int)v;
     if (ini_get(buf, "fp_follow_body", &v)) fp_follow_body = (int)v;
     if (ini_get(buf, "fp_neck_ahead", &v)) fp_neck_ahead = v;
     if (ini_get(buf, "cutscene_cam", &v)) cutscene_cam = (int)v;
     if (ini_get(buf, "bench_cam", &v)) bench_cam = (int)v;
+    { int n = ini_hexlist(buf, "game_cam_ctx", gcam_ctx, 16); if (n >= 0) gcam_n = n; }
     if (ini_get(buf, "cutscene_in", &v)) cutscene_in = v;
     if (ini_get(buf, "cutscene_out", &v)) cutscene_out = v;
     if (ini_get(buf, "auto_recenter", &v)) auto_recenter = (int)v;
@@ -315,6 +328,9 @@ static void read_ini(void) {
     if (ini_get(buf, "arm_left_abs", &v)) arm_left_abs = (int)v;
     if (ini_get(buf, "arm_extent", &v)) arm_extent = (int)v;
     if (ini_get(buf, "wrist_hud", &v)) wrist_hud = (int)v;
+    if (ini_get(buf, "hud_lift", &v)) hud3_lift = v;
+    if (ini_get(buf, "hud_face", &v)) hud_face = (int)v;
+    if (ini_get(buf, "hud_along", &v)) hud3_along = v;
     if (ini_get(buf, "hud_flipx", &v)) hud_flipx = v;
     if (ini_get(buf, "hud_size", &v)) hud_size = v;
     if (ini_get(buf, "arm_hand_up", &v)) arm_hand_up = v;

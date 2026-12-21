@@ -191,10 +191,11 @@ static int input_ctx(void) {
 }
 static void fp_adjust(float *w) {
     ui_ctx = input_ctx();
-    if (bench_cam && ui_ctx == 8) { bench_frame = frame; return; }   /* bench: keep the game's bench camera */
+    if (bench_cam) for (int i = 0; i < gcam_n; i++) if ((DWORD)ui_ctx == gcam_ctx[i]) { bench_frame = frame; return; }   /* bench, hacking...: keep the game's own camera (game_cam_ctx) */
     DWORD p = get_player();
     if (!p || !readable(p, 0x110)) return;
     float pos[3], U[3], f[3], L[3];
+    float cam0[3] = { w[12], w[13], w[14] };
     player_up(U);
     if (fp_mode == 2 && neck_ok && neck_pos(p, pos)) { for (int i = 0; i < 3; i++) pos[i] += U[i] * fp_rise; }
     else {
@@ -238,6 +239,20 @@ static void fp_adjust(float *w) {
         sfwd = frame - sf_frame > 30 ? want : sfwd + (want - sfwd) * 0.06f; sf_frame = frame;
         fwd = sfwd; fp_dbg_neck = (int)(a * 1000);
     }
-    for (int i = 0; i < 3; i++) { w[i] = L[i]; w[4 + i] = U[i]; w[8 + i] = f[i]; w[12 + i] = pos[i] + f[i] * fwd; }
+    /* seats and vehicles (skiff = SpaceTaxi 0x12, turret = MDSCannon 0x16): Isaac sits low and back, so put the eyes at
+     * his neck instead of the standing height in front of the entity (that put the view in the skiff's roof) */
+    float ep[3]; for (int i = 0; i < 3; i++) ep[i] = pos[i] + f[i] * fwd;
+    if (fp_follow_body && fp_bone_world(p, 0x26abea81, nk)) {
+        float *q = (float *)(p + 0x100), h = 0; for (int i = 0; i < 3; i++) h += (nk[i] - q[i]) * U[i];
+        fp_dbg_nkh = (int)(h * 1000);
+        if (seat_neck && (ui_ctx == 0x12 || ui_ctx == 0x16)) {
+            /* seat_neck 2: the game's own camera position (the skiff's travel backdrop is a flat movie screen outside
+             * the windscreen, sized for that viewpoint), kept level; 1: Isaac's neck. Plus seat_fwd / seat_up. */
+            static float sp[3]; static int spf = -100;
+            for (int i = 0; i < 3; i++) { float want = (seat_neck == 2 ? cam0[i] : nk[i] + U[i] * fp_rise + f[i] * fp_neck_ahead) + f[i] * seat_fwd + U[i] * seat_up; sp[i] = frame - spf > 30 ? want : sp[i] + (want - sp[i]) * 0.15f; ep[i] = sp[i]; }
+            spf = frame; seat_on = frame;
+        }
+    }
+    for (int i = 0; i < 3; i++) { w[i] = L[i]; w[4 + i] = U[i]; w[8 + i] = f[i]; w[12 + i] = ep[i]; }
     w[3] = w[7] = w[11] = 0; w[15] = 1;
 }

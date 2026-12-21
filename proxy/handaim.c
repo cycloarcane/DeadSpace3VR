@@ -42,8 +42,8 @@ static void __fastcall look_hook(void *self, void *edx_unused, float dt, float *
     /* body follows head: turn the game camera toward where the head looks (body_follow_pre keeps the view still) */
     bf_inj = 0;
     if (body_follow && !menu_open && !UI_CAM && frame - cinema_frame > 2 && fp_mode && vr_state == 1 && frame - bf_frame <= 2 && yaw_deg) {
-        float d = bf_g * body_follow_rate;
-        if (d > 0.1f) d = 0.1f; else if (d < -0.1f) d = -0.1f;      /* at most ~6 deg per update */
+        float d = bf_g * (kin_yaw_now ? kin_yaw_rate : body_follow_rate), cap = kin_yaw_now ? 0.2f : 0.1f;
+        if (d > cap) d = cap; else if (d < -cap) d = -cap;      /* at most ~6 deg per update */
         if (d > 0.0005f || d < -0.0005f) { bf_inj = d; *yaw_deg += (bf_svotes < -20 ? -1.0f : 1.0f) * d / 0.0174533f; bf_pending += d; }
     }
     if (hand_aim < 1 || !fp_mode || vr_state != 1 || frame - eye_frame > 2 || UI_CAM) { look_skip = 1; return; }
@@ -285,6 +285,16 @@ static void __fastcall tkray_hook(void *self) {
     float save[16]; int sw = tk_swap_begin(save);
     tkray_orig(self);
     if (sw) tk_swap_end(save);
+    /* hold distance = |end (+0x90) - origin (+0x80)|; origin = the player's aim origin (vf 0x288). Objects meant to be
+       pulled all the way in (air tanks?) - tk_pull: anything held closer than this many metres goes onto the origin */
+    DWORD t = (DWORD)self;
+    if (readable(t + 0x80, 0x20)) {
+        float *o = (float *)(t + 0x80), *e = (float *)(t + 0x90);
+        float dx = e[0] - o[0], dy = e[1] - o[1], dz = e[2] - o[2], len = sqrtf_(dx * dx + dy * dy + dz * dz);
+        tk_len = (int)(len * 1000); tk_len_frame = frame;
+        if (len < tk_len_min || frame - tk_len_minf > 600) { tk_len_min = len; tk_len_minf = frame; }
+        if (tk_pull > 0 && len < tk_pull) { for (int j = 0; j < 3; j++) e[j] = o[j] + (e[j] - o[j]) * tk_pull_k; tk_pulled++; }
+    }
 }
 static void __fastcall tkmat_hook(void *self, void *edx, float *out) {
     float save[16]; int sw = tk_swap_begin(save);
@@ -378,6 +388,15 @@ static void body_follow_post(void) {
         float h = wrapf(atan2f_(fx, fz) - atan2f_(ref_yaw_s, ref_yaw_c));
         if ((h > 0.15f || h < -0.15f) && (bf_g > 0.15f || bf_g < -0.15f) && bf_kvotes > -100 && bf_kvotes < 100)
             bf_kvotes += (h > 0) == (bf_g > 0) ? 1 : -1;
+    }
+    /* kinesis from the left hand: the game picks TK targets along its own aim, whose yaw is the camera's. While the left
+     * grip holds kinesis, turn the camera (and Isaac) toward the hand instead of the head; the view stays still as above */
+    kin_yaw_now = 0;
+    if (kin_yaw && left_kin && left_valid && stasis_aim >= 3 && !UI_CAM) {
+        float e, W[3];
+        if (hand_elevation(&e, W) && W[0] * W[0] + W[2] * W[2] > 0.01f && hm_cf[0] * hm_cf[0] + hm_cf[1] * hm_cf[1] > 0.01f) {
+            bf_g = wrapf(atan2f_(W[0], W[2]) - atan2f_(hm_cf[0], hm_cf[1])); kin_yaw_now = 1; kin_yaw_frames++;
+        }
     }
     /* follow only once the sign relation is known */
     if (bf_kvotes >= 5 || bf_kvotes <= -5) bf_frame = frame;
